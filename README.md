@@ -1,273 +1,119 @@
-# Instagram Distraction Free
+# Instagram Distraction Free (search kept)
 
-Instagram Distraction Free - Remove suggested and sponsored posts, reels and explore tabs.
+A userscript that strips everything built for endless scrolling out of Instagram on the web, while keeping what is
+actually useful: search, the feed of accounts you follow, and your messages.
 
-**[Install via the guided setup page](https://lukaswestholt.github.io/instagram-distraction-free-js/)** — the quickest
-way to get started. Or follow the manual steps below.
+This is a fork of [Instagram Distraction Free](https://github.com/LukasWestholt/instagram-distraction-free-js) by Lukas
+Westholt (v2.2). The original script does most of the work (data-level filtering of ads and suggestions, settings,
+various protections); this fork changes how Explore and Reels behave, and fixes several bugs.
+
+## What it does
+
+By default:
+
+- **Following feed only**: the home page and the Home button open the "Following" feed, without ads or suggested posts.
+- **No reposts of strangers**: a post that someone you follow reposted is removed when you don't follow its author
+  ("Hide Reposts (unfollowed authors only)", right below "Remove Suggested" in the panel). What was observed: in the
+  "For you" feed, Instagram sends these posts as suggestions, which "Remove Suggested" already removes; in the
+  "Following" feed, none showed up in 100 posts. The option also removes any that Instagram would send another way.
+  Turning "Remove Suggested" on also turns "Hide Reposts" on; turning it off leaves "Hide Reposts" as it is. Collabs
+  where you follow one of the co-authors stay visible (the original "Filter Collab / Partnership Posts" option removes
+  all of them).
+- **Search kept, Explore emptied**: the magnifier opens the Explore page, but only the search bar remains; the
+  recommendation grid is hidden and its videos are paused.
+- **No Reels tab**: the button disappears from the menu, and the Reels page and "audio" pages redirect to the feed.
+- **An opened reel stays alone**: a reel opened from the feed or from a DM is shown, but you cannot scroll to the next
+  ones (wheel, touch, keyboard, arrows); the close button stays available. The up/down arrows are hidden in the English
+  UI (verified) and should be in the French UI; in other languages they stay visible but do not change the reel. The
+  next reels cannot be reached with the keyboard either.
+- **Post limit**: after 30 distinct posts from the home feed, a screen asks you to stop. It offers "Messages" and
+  "Search", which keep the count, or "Keep scrolling anyway", which resets it. The count is per tab: reloading the page
+  (which the Home button does) does not reset it, and a post seen again while scrolling back is not counted twice. Posts
+  opened from a profile or a search, and grids (search, hashtags, profiles), are not counted. The number is set in the
+  panel, and 0 turns the limit off.
+- **Messages untouched**: DMs work normally; blocking read receipts is available but off by default.
+
+The other options of the original script are still in the **IG Clean** panel (button at the bottom left on desktop);
+they are described in the
+[original README](https://github.com/LukasWestholt/instagram-distraction-free-js#configuration-options). For Explore and
+Reels, the behaviour described here applies, not the one in the original README.
+
+## Differences from the original script (v2.2)
+
+| Topic                          | Original v2.2                                       | This fork                                 |
+| ------------------------------ | --------------------------------------------------- | ----------------------------------------- |
+| Explore                        | Redirected to the feed, link hidden: no more search | Grid hidden, search kept                  |
+| Opened reel                    | Full Reels player (or redirect on page load)        | Reel alone, scrolling blocked             |
+| `/reels/audio/` pages          | Redirected on page load only                        | Also redirected during in-app navigation  |
+| Home button                    | Opens "For you"                                     | Opens "Following"                         |
+| Reposts by accounts you follow | Shown                                               | Removed if you don't follow the author    |
+| Post limit                     | 0 (off); posts missed or counted twice              | 30 distinct posts, count kept for the tab |
+| Cookie banner                  | Clicks any "Decline" button on the page             | Only inside the cookie dialog             |
+| Health-check script            | Included                                            | Removed                                   |
+
+Other fixes:
+
+- a post opened from the profile of an account you don't follow is no longer blurred by "Blur Suggested" (the "Follow"
+  button in its header was mistaken for a suggestion): this fallback now only applies to the home feed;
+- the console "Stop!" warning, which protects against copy-paste code scams, is no longer hidden by default (the option
+  is still in the panel);
+- hiding the Reels button can no longer hide, by mistake, the block that also holds Messages and Explore;
+- the script only runs on `www.instagram.com`, and no longer inside Instagram posts embedded in other sites;
+- an error while scanning the page no longer stops filtering for the rest of the visit;
+- blocked pages redirect to the "Following" feed in a single step.
 
 ## Installation
 
-### Desktop/Android (Chrome / Firefox)
+1. **Uninstall the original script first** if it is installed: both share the same settings, and the original redirects
+   Explore, which removes search.
+2. Install [Tampermonkey](https://www.tampermonkey.net/) (Chrome, Firefox, Edge, Safari). On Chrome or Edge 138 and
+   later, then turn on "Allow User Scripts" in the extension's details (right-click the Tampermonkey icon, "Manage
+   extension"); on older versions, turn on developer mode on the extensions page.
+   [Violentmonkey](https://violentmonkey.github.io/) should work too, but has not been tested.
+3. Click
+   **[Install the script](https://raw.githubusercontent.com/Milvintsiss/instagram-distraction-free-js/main/instagram_distraction_free.user.js)**:
+   the manager shows its install dialog. Updates then arrive automatically from this repository.
 
-1. Install the Tampermonkey browser extension:
-    - [Tampermonkey for Chrome](https://chrome.google.com/webstore/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo)
-    - [Tampermonkey for Firefox](https://addons.mozilla.org/en-US/firefox/addon/tampermonkey/)
-    - [Tampermonkey for Firefox Android](https://addons.mozilla.org/en-US/android/addon/tampermonkey/)
+If you keep settings from an earlier install of the original script, the post limit becomes 30 if it was 0. Other
+settings are kept.
 
-2. Click
-   **[Install Script](https://raw.githubusercontent.com/LukasWestholt/instagram-distraction-free-js/main/instagram_distraction_free.user.js)**
-   — Tampermonkey will intercept the link and show the install dialog.
+## Compatibility
 
-### iOS (Safari)
+- **Verified**: Instagram on the web, desktop, Chromium-based browser, English UI (December 2026). The features specific
+  to this fork were tested one by one on the live site; the rest comes from the original script.
+- **Manager**: tested with Tampermonkey only. Violentmonkey should work the same way; if ads or suggestions come back,
+  the script is not running in the page itself, which its data filters need.
+- **Not tested**: mobile web and iOS (Safari with Tampermonkey or Userscripts). The original script claims iOS support,
+  but the mobile layout differs, and neither the Explore hiding nor the reel lock has been checked there.
+- Instagram changes its page often: a selector can break at any time. Please report it in the
+  [issues](https://github.com/Milvintsiss/instagram-distraction-free-js/issues).
 
-1. **Install a userscript manager from the App Store**
-    - [Tampermonkey](https://apps.apple.com/us/app/tampermonkey/id6738342400)
-    - [Userscripts](https://apps.apple.com/us/app/userscripts/id1463298887)
+## Privacy and security
 
-2. **Enable the extension in Safari**
-    - Open **Settings** → **Apps** → **Safari** → **Extensions**.
-    - Tap your chosen extension and switch it on.
-    - Under _Allow Extension to Read and Modify Webpages_ set **instagram.com** (or _All Websites_) to **Allow**.
+The script makes no network request of its own, loads no external code, and reads no cookies, passwords or tokens. It
+only runs on `www.instagram.com` (not inside posts embedded in other sites), with no special permissions
+(`@grant none`). It blocks some of Instagram's requests (error reports, usage telemetry, and read receipts if the option
+is on) and removes ads and suggestions from the feed data before they are displayed. It automatically declines optional
+cookies when Instagram shows its cookie dialog. Its settings are stored in Instagram's `localStorage`, and the list of
+posts already counted for the limit in the tab's `sessionStorage`.
 
-3. **Install the userscript**
-    - **Tampermonkey**: Tap
-      **[Install Script](https://raw.githubusercontent.com/LukasWestholt/instagram-distraction-free-js/main/instagram_distraction_free.user.js)**
-      in Safari — Tampermonkey will intercept the link and show the install dialog.
-    - **Userscripts**: Open the app and configure a sync folder (iCloud or local). Then long-press
-      **[Install Script](https://raw.githubusercontent.com/LukasWestholt/instagram-distraction-free-js/main/instagram_distraction_free.user.js)**
-      → _Download Linked File_ and save it to that folder. Userscripts picks it up automatically.
+## Development
 
-4. **Open Instagram in Safari**
-    - Go to `instagram.com` in Safari — the script activates automatically.
-    - A small **IG Clean** button appears in the bottom-right corner for settings.
-
-### Optional: Health Check Script
-
-The health check script monitors whether IG Clean's selectors still resolve after Instagram updates, and can
-automatically file a GitHub issue when something breaks.
-
-- **[Install Health Check](https://raw.githubusercontent.com/LukasWestholt/instagram-distraction-free-js/main/ig_clean_healthcheck.user.js)**
-  — install the same way as the main script above.
-
-To enable automatic GitHub issue filing, paste a personal access token (needs _Contents_ and _Pull requests_ write
-access on this repo) into the browser console once:
-
-```js
-IG_HEALTH.setToken('ghp_your_token_here');
+```sh
+npm ci
+npm run lint
+npm run format:check
 ```
 
-## Usage
+No build step: `instagram_distraction_free.user.js` is the installed script. Bump `@version` and `LOG_PREFIX` together
+for every release.
 
-Once installed, the script runs automatically when you visit Instagram.com.
+## Credits and license
 
-Open the settings by clicking/tapping the **"IG Clean"** button:
+- Original script: [Instagram Distraction Free](https://github.com/LukasWestholt/instagram-distraction-free-js), © 2026
+  Lukas Westholt, MIT license.
+- Explore grid selectors adapted from [instagram-feed-blocker](https://github.com/shbernal/instagram-feed-blocker), ©
+  2026 shbernal, MIT license (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+- This fork: © 2026 Milvintsiss, MIT license ([LICENSE](LICENSE)).
 
-- **Desktop**: bottom-left corner
-- **Mobile / iOS**: bottom-right corner
-
-The settings panel adapts to your device: a standard modal on desktop, a bottom sheet with iOS-style toggles on mobile.
-
-**Closing the panel:**
-
-- Tap/click the **✕** button in the top-right of the panel to close without reloading.
-- Tap/click the backdrop (outside the panel) to close without reloading.
-- Tap/click **Done** / **Close & Reload** to save changes and reload the page.
-
-### Configuration Options
-
-#### Sponsored & Suggested
-
-- **Remove Sponsored Posts**: Removes ads from the feed at the network layer before they are rendered.
-- **Blur Sponsored Posts**: Visually blurs ads that slip through the network filter (useful for the initial page load).
-- **Remove Suggested Posts**: Removes "Suggested for you" and "Suggested users" cards at the network layer.
-- **Blur Suggested Posts**: Visually blurs suggested content that slips through the network filter.
-
-#### Navigation
-
-- **Default to "Following" Feed**: Automatically redirects the home page to the Following-only feed, eliminating most
-  algorithmic content server-side.
-- **Disable Explore Page**: Redirects `/explore/` URLs to the home page and hides the Explore link in the sidebar.
-- **Disable Reels Page**: Redirects `/reels/` URLs to the home page and hides the Reels link in the sidebar.
-- **Hide Threads Link in Sidebar**: Removes the Threads shortcut Instagram added to the main navigation without asking.
-
-#### Feed Content
-
-- **Hide "New Posts" Banner**: Removes the sticky banner that snaps you back to the top of the feed mid-scroll.
-- **Filter Collab / Partnership Posts**: Removes co-authored posts at the network layer. These are often cross-promoted
-  sponsored content from two accounts posting simultaneously to both audiences.
-- **Filter AI-Generated Posts**: Removes posts flagged by Instagram as AI-generated (both `AI_CREATED` and
-  `CLASSIFIER_SCORE_HIGH` detections).
-- **Filter "Add Yours" Chain Posts**: Removes viral sticker prompt posts that surface from accounts you don't follow.
-
-#### Stories
-
-- **Hide Stories Bar Entirely**: Hides the full horizontal stories tray to reclaim vertical space and remove the
-  notification loop.
-- **Hide Story Ring Notification Dots**: Hides the colored gradient ring around unseen stories, removing the
-  manufactured urgency without removing stories themselves.
-
-#### Interface
-
-- **Hide "Download App" Banner**: Removes the persistent banner on mobile web asking you to install the app you already
-  chose not to install.
-- **Hide "Boost Post" Upsell Buttons**: Removes "Boost Post", "View Professional Dashboard", and similar monetization
-  prompts from post cards.
-- **Strip Unread Count from Tab Title**: Removes the `(3)` notification badge from the browser tab title so the tab
-  stays quiet.
-- **Hide Like & View Counts**: Strips `like_count`, `video_view_count`, and `play_count` from feed post data at the
-  network layer so React never renders them. A CSS rule covers pre-rendered content and non-feed pages (profile grids,
-  post detail).
-- **Hide Floating DM Button (Mobile)**: Removes the floating direct messages button on mobile web.
-
-#### Privacy & Limits
-
-- **Suppress Notification Permission Nag**: Blocks Instagram's repeated browser notification permission dialogs before
-  they appear.
-- **Suppress "Stop!" Console Warning**: Filters out Instagram's self-XSS scare message (`%cStop!` in big red text) that
-  fires in the browser console whenever devtools is open. Harmless theatre for anyone who deliberately installed a
-  userscript.
-- **Block Error & Telemetry Reports**: Intercepts `fetch` and `XMLHttpRequest` calls to Instagram's
-  `/error/ig_web_error_reports/` endpoint and stubs out `ReportingObserver` so JavaScript-initiated error reports are
-  never sent. Note: the browser's native [Reporting API](https://developer.mozilla.org/en-US/docs/Web/API/Reporting_API)
-  sends reports outside of JavaScript based on `Report-To` response headers — blocking those requires a network-level
-  rule (uBlock Origin custom filter: `||www.instagram.com/error/ig_web_error_reports/*`).
-- **Block DM Read Receipts ("Seen")**: Intercepts the `useIGDMarkThreadAsReadMutation` and
-  `useIGDMarkThreadAsReadValidationMutation` GraphQL calls that fire when you open a DM conversation with unread
-  messages. Blocking these prevents the sender from seeing the "Seen" timestamp. Matched via the stable
-  `X-FB-Friendly-Name` request header rather than the `doc_id` which changes on each Instagram deploy.
-- **Auto-Dismiss Cookie Consent Banner**: Automatically clicks the decline/reject button on cookie and privacy dialogs,
-  including multilingual variants.
-- **Mute Autoplay Videos**: Forces all video elements to muted, including ones dynamically injected as you scroll.
-- **Hide "Active Now" Presence Indicator**: Hides the green online dot and "Active X minutes ago" text in the DM list.
-  Note: this uses best-effort CSS selectors.
-- **Session Post Limit**: Set a maximum number of posts per session (0 = unlimited). When the limit is reached, a
-  full-screen interstitial requires a deliberate click to continue scrolling.
-
-## What We're Fighting
-
-Things Instagram broke on purpose and we're fixing out of spite.
-
-### Feed & Content Control
-
-**Remove "New Posts" / "Catch Up" interrupt banners** — That sticky banner that teleports you back to the top the moment
-you graze it with your thumb. It resets your scroll position just in case you were about to leave. A CSS rule targeting
-the banner container kills it dead.
-
-**Collapse "Collab" posts** — Partnership posts weren't enough — now two accounts can co-publish so the same ad shows up
-in the feed of both followerships simultaneously. Detect the `coauthor_producers` field in the post JSON and treat any
-populated coauthor list as suspect promotional content worth filtering.
-
-**Strip AI-generated content labels / hide AI slop posts** — Instagram labels AI-generated images with a tiny badge and
-then keeps the post front and center anyway. Detect `is_ai_generated` or equivalent flags in the post JSON and
-optionally blur or remove the post, because AI content farms are already taking over.
-
-**Filter out "Add Yours" sticker chain posts** — Viral sticker prompts ("photo of your shoes") appear in your feed from
-people you've never heard of. Detect the `add_yours` sticker metadata in the post JSON and filter accordingly.
-
-**Remove notification dots / "unseen" rings from the Stories tray** — The red ring on every story is a Skinner box
-lever. Your brain reads it as urgent and clears it compulsively. Removing the dot via CSS leaves stories accessible for
-people who want them while killing the manufactured urgency.
-
-### UI Chrome & Navigation
-
-**Hide the "Download the App" banner on mobile web** — A fat banner eating 15% of the screen every single cold load,
-asking you to install the app you already chose not to install. One CSS rule against the banner container and it's gone
-for good.
-
-**Remove the Threads cross-promo from the sidebar nav** — Instagram added a Threads shortcut to the main nav without
-asking. If you wanted Threads, you'd have it. Target the nav link by its `aria-label` or SVG path and remove it.
-
-**Hide Creator / "Boost Post" upsell buttons** — "Boost Post", "View Professional Dashboard", "Get more reach" — ads for
-Instagram's own monetization funnel, disguised as helpful tools, slapped onto every post card. CSS sweep across the
-button labels removes them and makes post cards look like they did a few years ago.
-
-**Strip the unread count from the browser tab title** — The tab title becomes "(3) Instagram" the moment someone
-double-taps your photo, pulling you back like a leash. A MutationObserver stripping the leading `(N)` from
-`document.title` keeps the tab quiet.
-
-**Suppress "Turn on Notifications" permission nag** — Instagram fires the browser notification permission dialog
-constantly — sometimes multiple times per session. Intercept and suppress `Notification.requestPermission` calls so the
-dialog never appears. You would have opted in already if you wanted this.
-
-**Option to hide the Stories bar entirely** — The bar is always full because Instagram makes sure of it with ads and
-filler accounts. A toggle to hide the entire bar, or at minimum filter it to only accounts on a whitelist, reclaims
-significant vertical space and removes a major distraction loop.
-
-### Dark Patterns & Engagement Manipulation
-
-**Hide like counts, view counts, and share counts** — Instagram's own research showed hiding like counts reduced
-anxiety, so they made it opt-in and buried the setting three menus deep. Strips count fields from feed JSON at the
-network layer so React never renders them; CSS covers pre-rendered content and non-feed pages.
-
-**Mute autoplay video sound by default** — Every autoplay Reel that blasts audio is a miniature ambush. Force `muted` on
-all video elements at load time and after dynamic injection, since Instagram re-injects them as you scroll.
-
-**Hide "Active Now" presence indicator** — Instagram tells everyone you've ever DM'd exactly when you're online. CSS
-hides the green dot on your own avatar and suppresses "Active X minutes ago" in the DM list so you stop being surveilled
-in real time.
-
-**Auto-dismiss cookie consent and GDPR popups** — The cookie banner and the privacy nag are deliberately re-triggered on
-every cold load to wear you into accepting tracking. A MutationObserver spots the modal and clicks the reject/dismiss
-button before you see it.
-
-**Session post limit with hard stop** — Instagram killed the "You're All Caught Up" wall because it worked — people
-left. A user-configurable post counter (default: 30) triggers a full-screen interstitial requiring a deliberate click to
-continue. Optionally shows a session timer so the time cost feels real.
-
-**Block DM read receipts ("Seen" indicator)** — The "Seen at X:XX" timestamp creates constant social pressure to respond
-immediately. Blocks `useIGDMarkThreadAsReadMutation` and `useIGDMarkThreadAsReadValidationMutation` via
-`X-FB-Friendly-Name` header matching in the fetch/XHR interceptor.
-
-**Block "Suggested for You" profiles** — The widget lives in the right sidebar, below the account-switcher and above the
-footer. Walks up from the "See all" anchor until finding the sidebar section root, then hides it entirely.
-
-### Hiding the Button
-
-Once you have configured everything, you can permanently hide the **IG Clean** button:
-
-1. Open the settings panel.
-2. Scroll to the bottom and tap **Hide This Button Forever**.
-
-Your settings remain active — only the button is hidden. To restore it, visit this URL in your browser:
-
-```
-https://www.instagram.com/#ig-clean-show
-```
-
-The script detects the hash, restores the button, and removes the hash from the URL automatically. Reload the page and
-the button will reappear.
-
-### Multilingual Support
-
-The DOM fallback recognises sponsored and suggested labels in 17+ languages, including English, German, French, Spanish,
-Portuguese, Italian, Dutch, Swedish, Polish, Russian, Arabic, Japanese, Korean, Chinese (Simplified and Traditional),
-Indonesian, and Czech.
-
-## Technical Details: JSON Post Filtering
-
-This script employs a direct data-interception method to remove unwanted content at the source, rather than just hiding
-it visually.
-
-### Method
-
-The script hooks into the browser's native `JSON.parse` function and the `Response.prototype.json` method. This allows
-it to inspect and modify data payloads exchanged between the Instagram Single Page Application (SPA) and its backend
-servers.
-
-1.  **Interception**: When Instagram requests feed data (via GraphQL API calls), the response is intercepted before it
-    reaches the application logic.
-2.  **Recursive Scanning**: The script traverses the JSON object to locate feed timelines. It looks for standard
-    structures such as `xdt_api__v1__feed__timeline__connection` and `edges`.
-3.  **Filtering**:
-    - The script iterates through the `edges` (posts).
-    - It inspects each item's `node` properties to identify its type.
-    - **Sponsored Posts** are identified by the presence of a `node.ad` object or specific media flags (`is_sponsored`).
-    - **Suggested Content** is identified by `node.suggested_users` (user cards) or `node.explore_story` (suggested
-      posts from unconnected accounts).
-4.  **Modification**: Matching items are removed from the array. The cleaned data object is then passed back to the
-    application.
-5.  **Result**: The application renders the feed using the sanitized data, unaware that ads or suggestions ever existed.
-
-This approach prevents the "pop-in" effect often seen with CSS-only blockers and saves time/resources by not rendering
-unwanted media. A CSS blur fallback is included to handle pre-rendered content on the initial page load that might
-bypass the data filter.
+This project is not affiliated with Instagram or Meta.

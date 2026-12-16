@@ -1,7 +1,8 @@
 {
-    "name": "instagram-focus",
-    "version": "1.0.0",
-    "description": "Instagram Distraction Free - Remove suggested and sponsored posts, reels and explore tabs.",
+    "name": "instagram-distraction-free-search-kept",
+    "version": "2.4.0",
+    "private": true,
+    "description": "Instagram Distraction Free (search kept) - Following feed without ads or suggestions, Explore reduced to search, no Reels.",
     "license": "MIT",
     "scripts": {
         "lint": "eslint .",
@@ -11,14 +12,14 @@
     },
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/LukasWestholt/instagram-distraction-free-js.git"
+        "url": "git+https://github.com/Milvintsiss/instagram-distraction-free-js.git"
     },
     "keywords": [],
     "type": "commonjs",
     "bugs": {
-        "url": "https://github.com/LukasWestholt/instagram-distraction-free-js/issues"
+        "url": "https://github.com/Milvintsiss/instagram-distraction-free-js/issues"
     },
-    "homepage": "https://github.com/LukasWestholt/instagram-distraction-free-js#readme",
+    "homepage": "https://github.com/Milvintsiss/instagram-distraction-free-js#readme",
     "devDependencies": {
         "@eslint/js": "^10.0.1",
         "eslint": "^10.7.0",

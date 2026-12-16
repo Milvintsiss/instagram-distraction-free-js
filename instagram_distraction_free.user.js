@@ -1,23 +1,46 @@
 // ==UserScript==
-// @name         Instagram Distraction Free
-// @namespace    http://tampermonkey.net/
-// @version      2.2
-// @description  Remove Sponsored and Suggested posts from Instagram. Supports desktop and iOS/mobile.
-// @author       Lukas Westholt
+// @name         Instagram Distraction Free (search kept)
+// @namespace    https://github.com/Milvintsiss/instagram-distraction-free-js
+// @version      2.4.0
+// @description  Following feed without ads, suggestions or reposts of unfollowed accounts, Explore reduced to its search box, no Reels tab, an opened reel stays alone, post limit per session.
+// @author       Milvintsiss (fork of Lukas Westholt's Instagram Distraction Free v2.2)
 // @license      MIT
-// @homepageURL  https://github.com/LukasWestholt/instagram-distraction-free-js
-// @supportURL   https://github.com/LukasWestholt/instagram-distraction-free-js/issues
-// @match        *://*.instagram.com/*
+// @homepageURL  https://github.com/Milvintsiss/instagram-distraction-free-js
+// @supportURL   https://github.com/Milvintsiss/instagram-distraction-free-js/issues
+// @updateURL    https://raw.githubusercontent.com/Milvintsiss/instagram-distraction-free-js/main/instagram_distraction_free.user.js
+// @downloadURL  https://raw.githubusercontent.com/Milvintsiss/instagram-distraction-free-js/main/instagram_distraction_free.user.js
+// @match        https://www.instagram.com/*
+// @noframes
 // @run-at       document-start
 // @grant        none
-// @updateURL    https://raw.githubusercontent.com/LukasWestholt/instagram-distraction-free-js/main/instagram_distraction_free.user.js
-// @downloadURL  https://raw.githubusercontent.com/LukasWestholt/instagram-distraction-free-js/main/instagram_distraction_free.user.js
 // ==/UserScript==
+
+// MIT License
+//
+// Copyright (c) 2026 Lukas Westholt (Instagram Distraction Free, up to v2.2)
+// Copyright (c) 2026 Milvintsiss (this fork, from v2.4.0)
+// Explore grid selectors adapted from instagram-feed-blocker, Copyright (c) 2026 shbernal,
+// under the same license.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+// and associated documentation files (the "Software"), to deal in the Software without
+// restriction, including without limitation the rights to use, copy, modify, merge, publish,
+// distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or
+// substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+// BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+// NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 (function () {
     'use strict';
 
-    const LOG_PREFIX = '[IG-Clean v2.2]';
+    const LOG_PREFIX = '[IG-Clean v2.4.0]';
 
     console.log(`${LOG_PREFIX} initialized.`);
 
@@ -38,10 +61,12 @@
         redirectToFollowing: true,
         disableExplore: true,
         disableReels: true,
+        lockReels: true,
         hideThreadsNav: true,
         // Feed content
         hideNewPostsBanner: true,
         filterCollabPosts: false,
+        hideFriendReposts: true,
         filterAiContent: false,
         filterAddYours: false,
         // Interface
@@ -57,21 +82,39 @@
         suppressNotificationNag: true,
         suppressErrorReports: true,
         suppressClientEvents: true,
-        suppressSelfXSSWarning: true,
+        // Off in this fork: the console "Stop!" warning protects against self-XSS scams.
+        suppressSelfXSSWarning: false,
         blockDMReadReceipts: false,
         autoDismissCookieBanner: true,
         muteAutoplayVideo: false,
         hideActiveNow: false,
-        sessionPostLimit: 0,
+        sessionPostLimit: 30,
     };
 
-    // Merge stored config with defaults so new keys get their defaults for existing users
+    // Merge stored config with defaults so new keys get their defaults for existing users.
+    // CONFIG_VERSION 2 (this fork): a config saved by upstream v2.2 (no _v) carries its
+    // default sessionPostLimit of 0, which would silently disable the post limit.
+    const CONFIG_VERSION = 3;
     let config = (() => {
         try {
             const stored = JSON.parse(localStorage.getItem('ig_clean_config'));
-            return stored ? { ...DEFAULT_CONFIG, ...stored } : { ...DEFAULT_CONFIG };
+            if (!stored) return { ...DEFAULT_CONFIG, _v: CONFIG_VERSION };
+            const merged = { ...DEFAULT_CONFIG, ...stored };
+            const v = stored._v ?? 1;
+            if (v < CONFIG_VERSION) {
+                // v2: an upstream sessionPostLimit of 0 (its default) becomes this fork's default.
+                if (v < 2 && !stored.sessionPostLimit) merged.sessionPostLimit = DEFAULT_CONFIG.sessionPostLimit;
+                // v3: upstream saved suppressSelfXSSWarning: true with every config; restore the
+                // console warning against self-XSS scams (the switch is still in the panel).
+                if (v < 3) merged.suppressSelfXSSWarning = false;
+                merged._v = CONFIG_VERSION;
+                try {
+                    localStorage.setItem('ig_clean_config', JSON.stringify(merged));
+                } catch (_) {}
+            }
+            return merged;
         } catch (_) {
-            return { ...DEFAULT_CONFIG };
+            return { ...DEFAULT_CONFIG, _v: CONFIG_VERSION };
         }
     })();
 
@@ -175,9 +218,6 @@
             return _origSend.apply(this, args);
         };
 
-        if (config.suppressErrorReports || config.suppressClientEvents || config.blockDMReadReceipts)
-            sessionStorage.setItem('ig_clean_fetch_hooked', '1');
-
         // Stub ReportingObserver so Instagram's JS-side report collection is a no-op.
         // NOTE: the browser's native Report-To mechanism sends outside JS — block that
         // at the network level: ||www.instagram.com/error/ig_web_error_reports/*
@@ -200,11 +240,21 @@
     if (config.redirectToFollowing && path === '/' && !window.location.search) {
         window.location.replace('/?variant=following');
     }
-    if (config.disableExplore && path.startsWith('/explore/')) {
-        window.location.replace('/');
+    // disableExplore no longer redirects /explore/: Instagram's magnifier opens it, and it
+    // holds the search box. Only the recommendation grid is hidden (see EXPLORE GRID).
+    // The Reels tab and audio pages (grids of reels) go home. A single reel (/reels/<id>/,
+    // e.g. shared in a DM) stays reachable and is locked (see REEL LOCK).
+    const REELS_GRID_PATH = /^\/reels(\/|\/audio(\/.*)?)?$/;
+    const EXPLORE_PEOPLE_PATH = /^\/explore\/people(\/.*)?$/;
+    function isBlockedPath(p) {
+        return (
+            (config.disableReels && REELS_GRID_PATH.test(p)) || (config.disableExplore && EXPLORE_PEOPLE_PATH.test(p))
+        );
     }
-    if (config.disableReels && path.startsWith('/reels/')) {
-        window.location.replace('/');
+    // Straight to the final feed URL: "/" would trigger the Following redirect, a second load.
+    const homeUrl = () => (config.redirectToFollowing ? '/?variant=following' : '/');
+    if (isBlockedPath(path)) {
+        window.location.replace(homeUrl());
     }
 
     // === SETTINGS UI ===
@@ -343,7 +393,19 @@
         header.appendChild(closeX);
         modal.appendChild(header);
 
-        // Toggle factory
+        // Toggle factory. Each toggle registers a setter, so that switching one key can switch the
+        // keys linked to it (LINKED_TOGGLES) and keep their switches in sync on screen.
+        const toggleSetters = {};
+        const LINKED_TOGGLES = {
+            // "For you" reposts of unfollowed accounts arrive as suggestions: turning suggestion
+            // removal on turns repost removal on too. Turning it off leaves reposts as they are.
+            removeSuggested: ['hideFriendReposts'],
+        };
+        const onUserToggle = (key, checked) => {
+            if (!checked) return;
+            for (const linked of LINKED_TOGGLES[key] || []) toggleSetters[linked]?.(true);
+        };
+
         const createToggle = (key, label) => {
             if (isMobile) {
                 const row = document.createElement('label');
@@ -371,25 +433,30 @@
                 input.type = 'checkbox';
                 input.checked = config[key];
                 input.style.cssText = 'position:absolute;opacity:0;width:0;height:0;';
-                input.addEventListener('change', () => {
-                    config[key] = input.checked;
+                const set = (checked) => {
+                    input.checked = checked;
+                    config[key] = checked;
                     saveConfig();
-                    switchEl.style.background = input.checked ? '#34c759' : '#39393d';
-                    thumb.style.left = input.checked ? '22px' : '2px';
+                    switchEl.style.background = checked ? '#34c759' : '#39393d';
+                    thumb.style.left = checked ? '22px' : '2px';
+                };
+                toggleSetters[key] = set;
+                input.addEventListener('change', () => {
+                    set(input.checked);
+                    onUserToggle(key, input.checked);
                 });
 
                 row.appendChild(text);
                 row.appendChild(switchEl);
                 row.appendChild(input);
                 row.addEventListener('click', (e) => {
-                    e.preventDefault(); // prevent label's default (label activation) from double-toggling
-                    if (e.target !== input) {
-                        input.checked = !input.checked;
-                        config[key] = input.checked;
-                        saveConfig();
-                        switchEl.style.background = input.checked ? '#34c759' : '#39393d';
-                        thumb.style.left = input.checked ? '22px' : '2px';
-                    }
+                    // A click on the row toggles here, and the label's default (activating the
+                    // checkbox) is cancelled to avoid a double toggle. A click on the checkbox
+                    // itself (keyboard, VoiceOver) keeps its default and goes through 'change'.
+                    if (e.target === input) return;
+                    e.preventDefault();
+                    set(!input.checked);
+                    onUserToggle(key, input.checked);
                 });
                 return row;
             } else {
@@ -419,11 +486,17 @@
                 const input = document.createElement('input');
                 input.type = 'checkbox';
                 input.checked = config[key];
-                input.addEventListener('change', () => {
-                    config[key] = input.checked;
+                const set = (checked) => {
+                    input.checked = checked;
+                    config[key] = checked;
                     saveConfig();
-                    track.style.background = input.checked ? '#0095f6' : '#ccc';
-                    thumb.style.left = input.checked ? '20px' : '2px';
+                    track.style.background = checked ? '#0095f6' : '#ccc';
+                    thumb.style.left = checked ? '20px' : '2px';
+                };
+                toggleSetters[key] = set;
+                input.addEventListener('change', () => {
+                    set(input.checked);
+                    onUserToggle(key, input.checked);
                 });
 
                 row.appendChild(text);
@@ -452,12 +525,14 @@
 
         modal.appendChild(sectionLabel('Suggested'));
         modal.appendChild(createToggle('removeSuggested', 'Remove Suggested (Data Filter)'));
+        modal.appendChild(createToggle('hideFriendReposts', 'Hide Reposts (unfollowed authors only)'));
         modal.appendChild(createToggle('blurSuggested', 'Blur Suggested (Fallback)'));
 
         modal.appendChild(sectionLabel('Navigation'));
         modal.appendChild(createToggle('redirectToFollowing', 'Default to "Following" Feed'));
-        modal.appendChild(createToggle('disableExplore', 'Disable Explore Page & Sidebar'));
+        modal.appendChild(createToggle('disableExplore', 'Hide Explore Grid (keep search)'));
         modal.appendChild(createToggle('disableReels', 'Disable Reels Page & Sidebar'));
+        modal.appendChild(createToggle('lockReels', 'Lock Opened Reel (no scrolling to others)'));
         modal.appendChild(createToggle('hideThreadsNav', 'Hide Threads Link in Sidebar'));
 
         modal.appendChild(sectionLabel('Feed Content'));
@@ -605,7 +680,6 @@
     // === SIDEBAR / NAV HIDING ===
     function hideSidebarItems() {
         const selectors = [];
-        if (config.disableExplore) selectors.push('a[href="/explore/"]');
         if (config.disableReels) selectors.push('a[href="/reels/"]');
         // Threads may appear as an internal or external link depending on Instagram version
         if (config.hideThreadsNav)
@@ -613,17 +687,14 @@
         if (selectors.length === 0) return;
 
         for (const link of document.querySelectorAll(selectors.join(', '))) {
-            let container =
-                link.closest('span[class*="html-span"]') ||
-                link.parentElement?.parentElement?.parentElement?.parentElement;
-            if (!container) container = link.closest('div.x1n2onr6');
-            if (container && !container.dataset.igCleanHidden) {
-                container.dataset.igCleanHidden = 'true';
-                // The <span> is the content holder; its parent <div> is the actual flex item.
-                // Hiding only the span leaves the wrapper div's space intact.
-                const toHide = container.tagName === 'SPAN' ? container.parentElement || container : container;
-                toHide.style.display = 'none';
-            }
+            // The <span class="html-span"> holds the link; its parent <div> is the flex item.
+            // No fallback: if Instagram renames the class, or on another layout, a guessed
+            // ancestor can be the block that also holds Messages and Explore. The links
+            // themselves are hidden by CSS anyway (see buildDynamicCSS).
+            const item = link.closest('span[class*="html-span"]')?.parentElement;
+            if (!item || item.dataset.igCleanHidden || item.querySelectorAll('a[href]').length > 1) continue;
+            item.dataset.igCleanHidden = 'true';
+            item.style.display = 'none';
         }
     }
 
@@ -727,12 +798,229 @@
             `;
         }
 
+        if (config.disableReels) {
+            // CSS twin of hideSidebarItems() for the Reels button, so it never flashes in
+            // before the JS scan. Live DOM: flex item <div> > span.html-span > div > a.
+            // Two separate rules: a browser without :has() drops only the first one.
+            css += `
+                a[href="/reels/"] { display: none !important; }
+                div:has(> span[class*="html-span"] > div > a[href="/reels/"]):not(:has(a[href]:not([href="/reels/"]))) {
+                    display: none !important;
+                }
+            `;
+        }
+
+        if (config.lockReels) {
+            // The reel player (overlay from the feed or /reels/<id>/ page) is a vertical
+            // scroll-snap list. Locked lists get no scrollbar, and the up/down arrows go.
+            css += `
+                [data-ig-clean-reel-lock] { overflow: hidden !important; overscroll-behavior: contain !important; }
+                [role="toolbar"][aria-label*="reel" i][aria-label*="navigation" i],
+                [role="toolbar"][aria-label*="reel" i][aria-label*="commandes" i] { display: none !important; }
+            `;
+        }
+
+        if (config.disableExplore) {
+            // Adapted from shbernal/instagram-feed-blocker (MIT), src/content/selectors.ts.
+            // `main > div` holds the search slot, the tabs and the grid. Focusing the search
+            // box collapses it into one slot holding the input and its results, and
+            // `:not(:has(input))` keeps that slot visible. Only applied on /explore/ itself:
+            // /explore/search/, /explore/tags/ and /explore/locations/ stay untouched.
+            const scope = 'html[data-ig-clean-explore] main[role="main"] > div > div';
+            css += `
+                ${scope}:has(> div > [role="tablist"]):not(:has(input)),
+                ${scope}:has(a[href^="/p/"]):not(:has(input)),
+                ${scope}:has(a[href^="/reel/"]):not(:has(input)),
+                ${scope}:has(a[href^="/reels/"]):not(:has(input)) { display: none !important; }
+            `;
+        }
+
         return css;
     };
 
     const styleEl = document.createElement('style');
     styleEl.textContent = buildDynamicCSS();
     (document.head || document.documentElement).appendChild(styleEl);
+
+    // === EXPLORE GRID ===
+    const EXPLORE_GRID_VIDEOS = 'main[role="main"] > div > div:not(:has(input)) video';
+
+    function updateExploreRoute() {
+        const onExplore = /^\/explore\/?$/.test(window.location.pathname);
+        if (config.disableExplore && onExplore) {
+            document.documentElement.setAttribute('data-ig-clean-explore', '');
+        } else {
+            document.documentElement.removeAttribute('data-ig-clean-explore');
+        }
+    }
+    updateExploreRoute();
+
+    function pauseExploreGridVideos() {
+        if (!document.documentElement.hasAttribute('data-ig-clean-explore')) return;
+        for (const v of document.querySelectorAll(EXPLORE_GRID_VIDEOS)) {
+            v.muted = true;
+            if (!v.paused) v.pause();
+        }
+    }
+
+    // === REEL LOCK ===
+    // Opening a reel shows Instagram's reel player: a scroll-snap list where scrolling,
+    // the arrows or the keyboard bring the next reels. Each player is pinned, for its whole
+    // life, to the reel that was opened: overflow is hidden (wheel, touch), paging keys are
+    // swallowed, the arrows are hidden (English and French labels), and any scroll that still
+    // happens after the user's first input (Instagram's own scrollTo, focus, auto-advance) is
+    // undone. The player is unmounted when closed, so locks are never re-anchored on
+    // navigation.
+    const REEL_PLAYER_PATH = /^\/reels\/(?!audio(\/|$))[^/]+\/?$/;
+    const LOCK_ATTR = 'data-ig-clean-reel-lock';
+    const SNAP_Y = /^(y|block|both)\b/;
+    const videoChecks = new WeakMap(); // video -> times examined without finding a player
+
+    function findReelScroller(video) {
+        let el = video.parentElement;
+        for (let i = 0; el && i < 30; i++, el = el.parentElement) {
+            // Never the page itself: a lock there would freeze the feed after leaving the reel.
+            if (el === document.body || el === document.documentElement) return null;
+            if (el.hasAttribute(LOCK_ATTR)) return null;
+            const cs = getComputedStyle(el);
+            if (/(auto|scroll)/.test(cs.overflowY) && SNAP_Y.test(cs.scrollSnapType)) return el;
+        }
+        return null;
+    }
+
+    function lockReelScroller(el) {
+        el.setAttribute(LOCK_ATTR, '');
+        let anchor = null; // the item showing the opened reel
+        let offset = 0; // its distance from the top of the list when pinned
+        let pinnedTop = null; // numeric fallback while no anchor is known
+
+        let settling = true;
+        const findAnchor = () => {
+            const top = el.getBoundingClientRect().top;
+            return (
+                [...el.children].find((c) => {
+                    const r = c.getBoundingClientRect();
+                    return r.height > 0 && r.bottom > top + 50 && c.querySelector('video');
+                }) || null
+            );
+        };
+        // Once pinned, the other reels are inert: focusing an element still scrolls an
+        // overflow:hidden list, so Tab (or a screen reader) would land on the next reels'
+        // invisible buttons, and Enter would like or follow something that is not on screen.
+        const applyInert = () => {
+            if (settling || !anchor) return;
+            for (const c of el.children) c.inert = c !== anchor;
+        };
+        const setAnchor = () => {
+            anchor = findAnchor();
+            if (anchor) offset = anchor.getBoundingClientRect().top - el.getBoundingClientRect().top;
+            pinnedTop = el.scrollTop;
+            applyInert();
+        };
+        new MutationObserver(applyInert).observe(el, { childList: true });
+        // Until the user acts (wheel, touch, pointer, key; 5 s at most), the player is still
+        // settling on the reel that was opened: Instagram scrolls to it after mounting, later on
+        // a slow network. Scrolls in that phase move the anchor instead of being undone.
+        const SETTLE_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+        const endSettling = () => {
+            if (!settling) return;
+            settling = false;
+            for (const t of SETTLE_EVENTS) window.removeEventListener(t, endSettling, true);
+            if (!el.isConnected) return;
+            setAnchor();
+            // No item with a video in view yet: retry for a while.
+            let tries = 0;
+            const retry = () => {
+                if (anchor || !el.isConnected || ++tries > 20) return;
+                setAnchor();
+                setTimeout(retry, 300);
+            };
+            if (!anchor) setTimeout(retry, 300);
+        };
+        for (const t of SETTLE_EVENTS) window.addEventListener(t, endSettling, { capture: true, passive: true });
+        setTimeout(endSettling, 5000);
+
+        const pin = () => {
+            if (settling) {
+                setAnchor();
+                return;
+            }
+            if (anchor && !anchor.isConnected) {
+                // Instagram replaced the node: hold the position, then re-take the item there.
+                anchor = null;
+                if (pinnedTop !== null) el.scrollTop = pinnedTop;
+                setAnchor();
+                return;
+            }
+            if (anchor) {
+                const delta = anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - offset;
+                if (Math.abs(delta) > 1) el.scrollTop += delta;
+                pinnedTop = el.scrollTop;
+            } else if (pinnedTop !== null && Math.abs(el.scrollTop - pinnedTop) > 1) {
+                el.scrollTop = pinnedTop;
+            }
+        };
+        el.addEventListener('scroll', pin, { passive: true });
+        setAnchor();
+        console.log(`${LOG_PREFIX} Reel player locked`);
+    }
+
+    function lockReelPlayers() {
+        if (!config.lockReels || !REEL_PLAYER_PATH.test(window.location.pathname)) return;
+        for (const v of document.querySelectorAll('video')) {
+            if (v.closest(`[${LOCK_ATTR}]`)) continue;
+            // A video is examined a few times (styles may not be applied at mount), then
+            // left alone: under a stale /reels/<id>/ URL over DMs or the feed, this stays cheap.
+            const n = videoChecks.get(v) || 0;
+            if (n >= 3) continue;
+            const el = findReelScroller(v);
+            if (el) lockReelScroller(el);
+            else videoChecks.set(v, n + 1);
+        }
+    }
+
+    function visibleReelLock() {
+        for (const el of document.querySelectorAll(`[${LOCK_ATTR}]`)) {
+            if (el.isConnected && el.getClientRects().length > 0) return el;
+        }
+        return null;
+    }
+
+    // Keys that page through reels, swallowed while a locked player is on screen and the
+    // key is aimed at it (page body, the player, or the dialog holding it). Shortcuts with
+    // modifiers, text fields, menus, sliders and lists are left alone.
+    if (config.lockReels) {
+        window.addEventListener(
+            'keydown',
+            (e) => {
+                if (e.ctrlKey || e.metaKey || e.altKey) return;
+                if (!['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'j', 'k'].includes(e.key)) return;
+                const t = e.target;
+                if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+                if (
+                    t?.closest?.(
+                        '[role="menu"], [role="menubar"], [role="listbox"], [role="slider"], [role="spinbutton"], ' +
+                            '[role="textbox"], [role="combobox"], [role="tablist"], [role="radiogroup"], ' +
+                            '[role="grid"], [role="tree"]'
+                    )
+                )
+                    return;
+                const lock = visibleReelLock();
+                if (!lock) return;
+                const scope = lock.closest('[role="dialog"]') || lock;
+                if (t !== document.body && t !== document.documentElement && !scope.contains(t)) return;
+                // A list that scrolls on its own (comments panel...) keeps its keys.
+                for (let el = t; el && el !== lock && el !== scope && el !== document.body; el = el.parentElement) {
+                    if (el.scrollHeight > el.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) {
+                        return;
+                    }
+                }
+                e.stopImmediatePropagation();
+                e.preventDefault();
+            },
+            true
+        );
+    }
 
     // === DOM FEATURE FUNCTIONS ===
 
@@ -780,6 +1068,8 @@
         // French
         'Refuser',
         'Tout refuser',
+        'Refuser les cookies optionnels',
+        'Autoriser uniquement les cookies essentiels',
         // Spanish
         'Rechazar',
         'Rechazar todo',
@@ -798,8 +1088,18 @@
 
     function autoDismissCookieBanner(root) {
         if (!config.autoDismissCookieBanner) return;
-        for (const btn of (root || document).querySelectorAll('button')) {
-            if (COOKIE_DISMISS_TEXTS.has(btn.textContent?.trim())) {
+        // Only inside the cookie dialog itself: a bare "Refuser" / "Reject all" button elsewhere
+        // on Instagram (collab invite, message request, a post whose caption says "cookie")
+        // must never be clicked. The dialog must name cookies in a heading or in one of its
+        // own buttons, and must not hold a post.
+        for (const btn of (root || document).querySelectorAll('[role="dialog"] button, [role="alertdialog"] button')) {
+            if (!COOKIE_DISMISS_TEXTS.has(btn.textContent?.trim())) continue;
+            const dialog = btn.closest('[role="dialog"], [role="alertdialog"]');
+            if (!dialog || dialog.querySelector('article, a[href^="/p/"], a[href*="/reel"]')) continue;
+            const labels = [...dialog.querySelectorAll('h1, h2, h3, [role="heading"], button')].map(
+                (el) => el.textContent || ''
+            );
+            if (labels.some((t) => /cookie/i.test(t))) {
                 btn.click();
                 console.log(`${LOG_PREFIX} Auto-dismissed cookie banner`);
                 return;
@@ -912,22 +1212,71 @@
         hideSuggestedProfileCards(root);
     }
 
+    // Page-wide checks: once per batch of DOM changes, never once per added node.
+    function runPageFeatures() {
+        pauseExploreGridVideos();
+        lockReelPlayers();
+    }
+
     // === SESSION POST LIMIT ===
-    let sessionPostCount = 0;
+    // Feed posts are counted once each (by shortcode) for the whole tab: the count survives a
+    // reload (the Home button reloads the page) and a post the virtualized feed remounts when
+    // scrolling back is not counted twice. Grids (Explore search, tags, profiles) hold no
+    // <article> and are not counted.
+    const SEEN_POSTS_KEY = 'ig_clean_seen_posts';
+    const seenPosts = (() => {
+        try {
+            const stored = JSON.parse(sessionStorage.getItem(SEEN_POSTS_KEY));
+            return new Set(Array.isArray(stored) ? stored.filter((c) => typeof c === 'string') : []);
+        } catch (_) {
+            return new Set();
+        }
+    })();
+    let uncodedPosts = 0; // articles without a post link: counted, but cannot be deduplicated
     let limitShown = false;
 
-    function checkSessionLimit() {
+    function postCode(article) {
+        for (const a of article.querySelectorAll('a[href*="/p/"], a[href*="/reel"]')) {
+            const m = a.getAttribute('href').match(/\/(?:p|reels?)\/([A-Za-z0-9_-]+)\//);
+            if (m && m[1] !== 'audio') return m[1];
+        }
+        return null;
+    }
+
+    function checkSessionLimit(article) {
         const limit = config.sessionPostLimit;
         if (!limit || limit <= 0 || limitShown) return;
-        sessionPostCount++;
-        if (sessionPostCount >= limit) {
+        const code = postCode(article);
+        if (code) {
+            if (seenPosts.has(code)) return;
+            seenPosts.add(code);
+            try {
+                sessionStorage.setItem(SEEN_POSTS_KEY, JSON.stringify([...seenPosts]));
+            } catch (_) {}
+        } else {
+            uncodedPosts++;
+        }
+        if (seenPosts.size + uncodedPosts >= limit) {
             limitShown = true;
             showSessionLimitWall(limit);
         }
     }
 
+    let limitWall = null; // { overlay, close }
+
+    // Removes the wall without resetting the count: the next new feed post brings it back.
+    function closeSessionLimitWall() {
+        if (!limitWall) return;
+        limitWall.close();
+        limitWall = null;
+        limitShown = false;
+    }
+
     function showSessionLimitWall(limit) {
         const overlay = document.createElement('div');
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-labelledby', 'ig-clean-limit-title');
         overlay.style.cssText =
             'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.95);z-index:99999;display:flex;flex-direction:column;justify-content:center;align-items:center;font-family:-apple-system,sans-serif;';
 
@@ -935,6 +1284,7 @@
         box.style.cssText = 'text-align:center;color:white;padding:32px;max-width:320px;';
 
         const heading = document.createElement('h2');
+        heading.id = 'ig-clean-limit-title';
         heading.textContent = `${limit} posts.`;
         heading.style.cssText = 'margin:0 0 8px;font-size:28px;font-weight:700;';
 
@@ -942,30 +1292,94 @@
         sub.textContent = "You set a limit. That's probably enough.";
         sub.style.cssText = 'color:#aaa;margin:0 0 32px;font-size:16px;line-height:1.5;';
 
+        // Messages and Search stay reachable without resetting the count.
+        const exitBtn = (label, url) => {
+            const b = document.createElement('button');
+            b.textContent = label;
+            b.style.cssText =
+                'padding:12px 24px;background:#fff;color:#000;border:0;border-radius:10px;font-size:15px;font-weight:600;cursor:pointer;display:block;width:100%;margin-bottom:10px;';
+            b.addEventListener('click', () => {
+                closeSessionLimitWall();
+                window.location.assign(url);
+            });
+            return b;
+        };
+        const messagesBtn = exitBtn('Messages', '/direct/inbox/');
+        const searchBtn = exitBtn('Search', '/explore/');
+
         const continueBtn = document.createElement('button');
         continueBtn.textContent = 'Keep scrolling anyway';
         continueBtn.style.cssText =
-            'padding:12px 24px;background:transparent;color:#666;border:1px solid #444;border-radius:10px;font-size:14px;cursor:pointer;display:block;width:100%;';
+            'padding:12px 24px;background:transparent;color:#666;border:1px solid #444;border-radius:10px;font-size:14px;cursor:pointer;display:block;width:100%;margin-top:22px;';
         continueBtn.addEventListener('click', () => {
-            overlay.remove();
-            limitShown = false;
-            sessionPostCount = 0;
+            closeSessionLimitWall();
+            seenPosts.clear();
+            uncodedPosts = 0;
+            try {
+                sessionStorage.removeItem(SEEN_POSTS_KEY);
+            } catch (_) {}
         });
 
         box.appendChild(heading);
         box.appendChild(sub);
+        box.appendChild(messagesBtn);
+        box.appendChild(searchBtn);
         box.appendChild(continueBtn);
         overlay.appendChild(box);
+
+        // Everything behind the wall is inert (no Tab to a Like or Follow button hidden behind
+        // it), including what Instagram adds to <body> while the wall is up. Videos stop.
+        const inerted = [];
+        const makeInert = (el) => {
+            if (el !== overlay && !el.inert) {
+                el.inert = true;
+                inerted.push(el);
+            }
+        };
+        for (const c of document.body.children) makeInert(c);
+        const bodyWatch = new MutationObserver((ms) => {
+            for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) makeInert(n);
+        });
+        bodyWatch.observe(document.body, { childList: true });
+        for (const v of document.querySelectorAll('video')) v.pause();
+
         document.body.appendChild(overlay);
+        messagesBtn.focus();
+        limitWall = {
+            overlay,
+            close: () => {
+                bodyWatch.disconnect();
+                for (const el of inerted) el.inert = false;
+                overlay.remove();
+            },
+        };
         console.log(`${LOG_PREFIX} Session limit of ${limit} posts reached.`);
     }
 
     // === DATA FILTERING ===
 
+    // A post that is in the feed only because someone you follow reposted it. Live data: the
+    // repost shows up as a REPOSTED_BY entry in media.floating_context_items (the reposter is
+    // in media_note), and media.user.friendship_status.following is false for the author.
+    // In the "For you" feed these posts arrive as suggestions (node.explore_story.media), in
+    // the Following feed as node.media: both are checked (see hasRepostOfUnfollowed).
+    // A collab where you follow a co-author is not a repost and is left to filterCollabPosts.
+    function isRepostOfUnfollowed(media) {
+        if (!media || media.user?.friendship_status?.following !== false) return false;
+        const items = media.floating_context_items;
+        if (!Array.isArray(items) || !items.some((i) => i?.floating_context_item_type === 'REPOSTED_BY')) {
+            return false;
+        }
+        const coauthors = media.coauthor_producers;
+        return !(Array.isArray(coauthors) && coauthors.some((u) => u?.friendship_status?.following === true));
+    }
+
+    function hasRepostOfUnfollowed(holder) {
+        return !!holder && (isRepostOfUnfollowed(holder.media) || isRepostOfUnfollowed(holder.explore_story?.media));
+    }
+
     function filterEdges(edges, contextName) {
         if (!Array.isArray(edges)) return edges;
-        // Signal to the health-check userscript that the feed timeline key is still valid
-        if (edges.length > 0) sessionStorage.setItem('ig_clean_feed_seen', '1');
         const before = edges.length;
 
         const filtered = edges.filter((edge) => {
@@ -992,6 +1406,12 @@
                     cleanedCount.suggested++;
                     return false;
                 }
+            }
+
+            if (config.hideFriendReposts && hasRepostOfUnfollowed(node)) {
+                cleanedCount.suggested++;
+                console.log(`${LOG_PREFIX} Removing repost of an account you don't follow`);
+                return false;
             }
 
             if (config.filterCollabPosts) {
@@ -1064,6 +1484,10 @@
                     cleanedCount.suggested++;
                     return false;
                 }
+            }
+            if (config.hideFriendReposts && (hasRepostOfUnfollowed(item) || isRepostOfUnfollowed(item.media_or_ad))) {
+                cleanedCount.suggested++;
+                return false;
             }
             return true;
         });
@@ -1241,11 +1665,20 @@
 
     const processedArticles = new WeakSet();
 
+    // A post of the home feed, as opposed to a post opened from a profile, a search or a link
+    // (a dialog over the page, or a /p/ page). Only feed posts are counted for the post limit,
+    // and only there does a "Follow" button mean a suggested post: a post opened from the
+    // profile of an account you don't follow has the same button in its header.
+    function isFeedArticle(article) {
+        return window.location.pathname === '/' && !article.closest('[role="dialog"]');
+    }
+
     function processArticle(article) {
         if (processedArticles.has(article)) return;
         processedArticles.add(article);
 
-        checkSessionLimit();
+        const inFeed = isFeedArticle(article);
+        if (inFeed) checkSessionLimit(article);
 
         if (article.querySelector('a[href^="https://www.facebook.com/ads/"]')) {
             if (config.blurSponsored) {
@@ -1263,7 +1696,7 @@
                 return;
             }
 
-            if (SUGGESTED_LABELS.has(text)) {
+            if (SUGGESTED_LABELS.has(text) && inFeed) {
                 if (FOLLOW_LABELS.has(text)) {
                     const isButton =
                         el.getAttribute('role') === 'button' ||
@@ -1323,12 +1756,14 @@
         setTimeout(() => {
             scanForAdsInDOM(document);
             runDomFeatures(document);
+            runPageFeatures();
             hideSidebarItems();
             hideStoriesBar();
         }, 1500);
         setTimeout(() => {
             scanForAdsInDOM(document);
             runDomFeatures(document);
+            runPageFeatures();
             hideSidebarItems();
         }, 3500);
     };
@@ -1340,22 +1775,38 @@
     }
 
     // === OBSERVERS ===
+    // Added nodes are collected across callbacks: upstream only processed the first batch
+    // of each 500 ms window, so posts were missed (and the post limit undercounted).
+    const pendingNodes = new Set();
     const feedObserver = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+            for (const node of m.addedNodes) {
+                if (node.nodeType === 1) pendingNodes.add(node);
+            }
+        }
         if (feedObserver.scheduled) return;
         feedObserver.scheduled = true;
         setTimeout(() => {
-            for (const m of mutations) {
-                for (const node of m.addedNodes) {
-                    if (node.nodeType !== 1) continue;
-                    if (node.tagName === 'ARTICLE') {
-                        processArticle(node);
-                    } else {
-                        scanForAdsInDOM(node);
-                        runDomFeatures(node);
+            try {
+                const nodes = [...pendingNodes];
+                pendingNodes.clear();
+                for (const node of nodes) {
+                    if (!node.isConnected) continue;
+                    try {
+                        if (node.tagName === 'ARTICLE') {
+                            processArticle(node);
+                        } else {
+                            scanForAdsInDOM(node);
+                            runDomFeatures(node);
+                        }
+                    } catch (e) {
+                        console.error(`${LOG_PREFIX} DOM scan error:`, e);
                     }
                 }
+                runPageFeatures();
+            } finally {
+                feedObserver.scheduled = false;
             }
-            feedObserver.scheduled = false;
         }, 500);
     });
 
@@ -1363,13 +1814,18 @@
         if (sidebarObserver.scheduled) return;
         sidebarObserver.scheduled = true;
         setTimeout(() => {
-            hideSidebarItems();
-            sidebarObserver.scheduled = false;
+            try {
+                hideSidebarItems();
+            } finally {
+                sidebarObserver.scheduled = false;
+            }
         }, 500);
     });
 
+    let observedMain = null;
     const startObservers = () => {
         const mainContainer = document.querySelector('main') || document.body;
+        observedMain = mainContainer;
         feedObserver.observe(mainContainer, { childList: true, subtree: true });
 
         const sidebar =
@@ -1390,8 +1846,21 @@
     // Instagram uses pushState/replaceState/popState for routing. On any of these, React
     // replaces <main> and <nav> entirely, so the existing observer references become detached.
     // Re-run scans and restart observers after every client-side navigation.
+    // Rescans are debounced: Instagram fires replaceState often, and each rescan schedules two
+    // whole-document passes.
+    // History calls that leave the URL unchanged are ignored: Instagram fires many, and each one
+    // used to push the rescan back, leaving the observers on a detached <main>.
+    let navRescanTimer = 0;
     const onSpaNavigate = () => {
-        setTimeout(() => {
+        const url = window.location.pathname + window.location.search;
+        if (url === lastUrl) return;
+        lastUrl = url;
+        const path = window.location.pathname;
+        updateExploreRoute();
+        if (isBlockedPath(path)) window.location.replace(homeUrl());
+        if (path !== '/') closeSessionLimitWall();
+        clearTimeout(navRescanTimer);
+        navRescanTimer = setTimeout(() => {
             feedObserver.disconnect();
             sidebarObserver.disconnect();
             startObservers();
@@ -1400,6 +1869,40 @@
     };
 
     window.addEventListener('popstate', onSpaNavigate);
+
+    // Safety net for navigations the history hooks miss (Navigation API, another world):
+    // a cheap path check, plus the reel player scan (the player may mount outside <main>,
+    // where the feed observer does not look).
+    let lastUrl = window.location.pathname + window.location.search;
+    setInterval(() => {
+        if (window.location.pathname + window.location.search !== lastUrl) onSpaNavigate();
+        // React replaced <main> without a URL change the hooks could see: follow the new one.
+        if (observedMain && observedMain !== (document.querySelector('main') || document.body)) {
+            feedObserver.disconnect();
+            sidebarObserver.disconnect();
+            startObservers();
+            runInitialScans();
+        }
+        lockReelPlayers();
+    }, 500);
+
+    // Home button / logo: Instagram navigates in-app to "/", which is the "For you" feed.
+    // The URL cannot be used for this (closing a reel also sets "/" while the Following feed
+    // stays on screen), so the click itself is turned into a load of the Following feed.
+    if (config.redirectToFollowing) {
+        document.addEventListener(
+            'click',
+            (e) => {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                const a = e.target?.closest?.('a[href="/"]');
+                if (!a) return;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                window.location.assign('/?variant=following');
+            },
+            true
+        );
+    }
 
     const _origPushState = history.pushState;
     history.pushState = function (...args) {
