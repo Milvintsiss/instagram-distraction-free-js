@@ -3,6 +3,17 @@
 A userscript that strips everything built for endless scrolling out of Instagram on the web, while keeping what is
 actually useful: search, the feed of accounts you follow, and your messages.
 
+**Works on desktop and mobile**, in the browser:
+
+|                    | Computer                                                     | iPhone / iPad                 |
+| ------------------ | ------------------------------------------------------------ | ----------------------------- |
+| Browser            | Firefox, or a Chromium browser (Chrome, Edge, Brave, Opera…) | Safari                        |
+| Userscript manager | Tampermonkey                                                 | Userscripts (free, App Store) |
+| Tested             | Firefox and Chromium                                         | iPhone, iOS 26                |
+
+The features below apply on both; on a phone, the panel and the reel lock are adapted to touch. Android has not been
+tested. See [Installation](#installation) and [Compatibility](#compatibility).
+
 This is a fork of [Instagram Distraction Free](https://github.com/LukasWestholt/instagram-distraction-free-js) by Lukas
 Westholt (v2.2). The original script does most of the work (data-level filtering of ads and suggestions, settings,
 various protections); this fork changes how Explore and Reels behave, and fixes several bugs.
@@ -34,8 +45,8 @@ By default:
   panel, and 0 turns the limit off.
 - **Messages untouched**: DMs work normally; blocking read receipts is available but off by default.
 
-The other options of the original script are still in the **IG Clean** panel (button at the bottom left on desktop);
-they are described in the
+The other options of the original script are still in the **IG Clean** panel (button at the bottom left on a computer,
+at the bottom right above the tab bar on a phone); they are described in the
 [original README](https://github.com/LukasWestholt/instagram-distraction-free-js#configuration-options). For Explore and
 Reels, the behaviour described here applies, not the one in the original README.
 
@@ -83,8 +94,8 @@ Other fixes:
 
 ## Compatibility
 
-- **Verified**: Instagram on the web, desktop, Chromium-based browser, English UI (December 2026). The features specific
-  to this fork were tested one by one on the live site; the rest comes from the original script.
+- **Verified on a computer**: Instagram on the web, Firefox and Chromium with Tampermonkey, English UI (December 2026).
+  The features specific to this fork were tested one by one on the live site; the rest comes from the original script.
 - **Manager**: tested with Tampermonkey. Violentmonkey should work the same way; if ads or suggestions come back, the
   data filters are not reaching the page (see the console line below).
 - **iPhone, Safari with Userscripts** (iOS 26, December 2026): the script runs on every page load, and the data filters
