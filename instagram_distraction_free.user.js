@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Distraction Free (search kept)
 // @namespace    https://github.com/Milvintsiss/instagram-distraction-free-js
-// @version      2.4.0
+// @version      2.5.1
 // @description  Following feed without ads, suggestions or reposts of unfollowed accounts, Explore reduced to its search box, no Reels tab, an opened reel stays alone, post limit per session.
 // @author       Milvintsiss (fork of Lukas Westholt's Instagram Distraction Free v2.2)
 // @license      MIT
@@ -12,6 +12,7 @@
 // @match        https://www.instagram.com/*
 // @noframes
 // @run-at       document-start
+// @inject-into  content
 // @grant        none
 // ==/UserScript==
 
@@ -40,12 +41,9 @@
 (function () {
     'use strict';
 
-    const LOG_PREFIX = '[IG-Clean v2.4.0]';
+    const LOG_PREFIX = '[IG-Clean v2.5.1]';
 
     console.log(`${LOG_PREFIX} initialized.`);
-
-    const originalParse = JSON.parse;
-    const originalResponseJson = Response.prototype.json;
 
     const isMobile = navigator.maxTouchPoints > 0 || 'ontouchstart' in window;
 
@@ -122,115 +120,430 @@
         localStorage.setItem('ig_clean_config', JSON.stringify(config));
     }
 
-    let cleanedCount = { ads: 0, suggested: 0 };
+    // === PAGE-WORLD DATA LAYER ===
+    // Everything that must patch the page's own objects: Instagram's JSON.parse, Response.json,
+    // fetch, XHR, history, Notification and console. A userscript manager may run this script in
+    // an isolated (content) world, where these patches would only see the script's own copies:
+    // Userscripts on Safari does (see the header, @inject-into content). dataLayer() is therefore
+    // self-contained (no outer variables) so that it can also be sent to the page as a blob:
+    // script, which Instagram's CSP allows. It runs once per world: a marker on window tells the
+    // page-world copy that the hooks are already there (Tampermonkey with @grant none runs this
+    // script in the page, so its synchronous call installs them before Instagram's bundle).
+    const NAV_EVENT = 'ig-clean-navigate';
 
-    // === EARLY INTERCEPTS (before DOM) ===
+    function dataLayer(config, LOG_PREFIX, navEvent, viaBlob) {
+        const INSTALLED = Symbol.for('ig-clean-data-layer');
+        if (window[INSTALLED]) return;
+        Object.defineProperty(window, INSTALLED, { value: true });
+        if (viaBlob)
+            console.log(`${LOG_PREFIX} Data filters added to the page (the script runs in an isolated world).`);
 
-    if (config.suppressNotificationNag) {
-        try {
-            Notification.requestPermission = () => Promise.resolve('default');
-        } catch (_) {}
-    }
+        const originalParse = JSON.parse;
+        const originalResponseJson = Response.prototype.json;
 
-    if (config.suppressSelfXSSWarning) {
-        // Instagram fires two console.log calls when devtools is open:
-        //   "%cStop!" (big red CSS) + a paragraph about social engineering.
-        // Useless noise for anyone who deliberately installed a userscript.
-        const _origLog = console.log;
-        console.log = function (...args) {
-            const first = typeof args[0] === 'string' ? args[0] : '';
-            if (
-                first === '\n%cStop!' ||
-                first.includes('browser feature intended for developers') ||
-                first.includes('selfxss')
-            )
-                return;
-            return _origLog.apply(console, args);
-        };
-    }
+        let cleanedCount = { ads: 0, suggested: 0 };
 
-    // === FETCH / XHR INTERCEPTOR ===
-    // Single hook handles all request-level blocking to avoid chaining multiple wrappers.
-    (function () {
-        const ERROR_PATH = '/error/ig_web_error_reports/';
-        const CLIENT_EVENTS = 'graph.instagram.com/logging_client_events';
-        // Identified from HAR: these two mutations mark DMs as read.
-        // Matched via X-FB-Friendly-Name header (stable across doc_id changes).
-        const READ_MUTATIONS = new Set(['useIGDMarkThreadAsReadMutation', 'useIGDMarkThreadAsReadValidationMutation']);
+        // === EARLY INTERCEPTS (before DOM) ===
 
-        function getFriendlyName(init) {
-            const h = init?.headers;
-            if (!h) return '';
-            if (h instanceof Headers) return h.get('X-FB-Friendly-Name') || '';
-            return h['X-FB-Friendly-Name'] || h['x-fb-friendly-name'] || '';
+        if (config.suppressNotificationNag) {
+            try {
+                Notification.requestPermission = () => Promise.resolve('default');
+            } catch (_) {}
         }
 
-        const _origFetch = window.fetch;
-        window.fetch = function (resource, init) {
-            const url = resource instanceof Request ? resource.url : String(resource);
+        if (config.suppressSelfXSSWarning) {
+            // Instagram fires two console.log calls when devtools is open:
+            //   "%cStop!" (big red CSS) + a paragraph about social engineering.
+            // Useless noise for anyone who deliberately installed a userscript.
+            const _origLog = console.log;
+            console.log = function (...args) {
+                const first = typeof args[0] === 'string' ? args[0] : '';
+                if (
+                    first === '\n%cStop!' ||
+                    first.includes('browser feature intended for developers') ||
+                    first.includes('selfxss')
+                )
+                    return;
+                return _origLog.apply(console, args);
+            };
+        }
 
-            if (config.suppressErrorReports && url.includes(ERROR_PATH))
-                return Promise.resolve(new Response('', { status: 200 }));
+        // === FETCH / XHR INTERCEPTOR ===
+        // Single hook handles all request-level blocking to avoid chaining multiple wrappers.
+        (function () {
+            const ERROR_PATH = '/error/ig_web_error_reports/';
+            const CLIENT_EVENTS = 'graph.instagram.com/logging_client_events';
+            // Identified from HAR: these two mutations mark DMs as read.
+            // Matched via X-FB-Friendly-Name header (stable across doc_id changes).
+            const READ_MUTATIONS = new Set([
+                'useIGDMarkThreadAsReadMutation',
+                'useIGDMarkThreadAsReadValidationMutation',
+            ]);
 
-            if (config.suppressClientEvents && url.includes(CLIENT_EVENTS))
-                return Promise.resolve(new Response('', { status: 200 }));
+            function getFriendlyName(init) {
+                const h = init?.headers;
+                if (!h) return '';
+                if (h instanceof Headers) return h.get('X-FB-Friendly-Name') || '';
+                return h['X-FB-Friendly-Name'] || h['x-fb-friendly-name'] || '';
+            }
 
-            if (
-                config.blockDMReadReceipts &&
-                url.includes('/api/graphql') &&
-                READ_MUTATIONS.has(getFriendlyName(init))
-            ) {
-                console.log(`${LOG_PREFIX} Blocked DM read receipt:`, getFriendlyName(init));
-                return Promise.resolve(
-                    new Response(JSON.stringify({ data: {} }), {
-                        status: 200,
-                        headers: { 'Content-Type': 'application/json' },
-                    })
+            const _origFetch = window.fetch;
+            window.fetch = function (resource, init) {
+                const url = resource instanceof Request ? resource.url : String(resource);
+
+                if (config.suppressErrorReports && url.includes(ERROR_PATH))
+                    return Promise.resolve(new Response('', { status: 200 }));
+
+                if (config.suppressClientEvents && url.includes(CLIENT_EVENTS))
+                    return Promise.resolve(new Response('', { status: 200 }));
+
+                if (
+                    config.blockDMReadReceipts &&
+                    url.includes('/api/graphql') &&
+                    READ_MUTATIONS.has(getFriendlyName(init))
+                ) {
+                    console.log(`${LOG_PREFIX} Blocked DM read receipt:`, getFriendlyName(init));
+                    return Promise.resolve(
+                        new Response(JSON.stringify({ data: {} }), {
+                            status: 200,
+                            headers: { 'Content-Type': 'application/json' },
+                        })
+                    );
+                }
+
+                return _origFetch.apply(this, arguments);
+            };
+
+            // XHR belt-and-suspenders (Instagram may fall back to XHR on some paths)
+            const _origOpen = XMLHttpRequest.prototype.open;
+            XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+                this._igUrl = String(url);
+                return _origOpen.apply(this, [method, url, ...rest]);
+            };
+            const _origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+            XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+                if (name === 'X-FB-Friendly-Name') this._igFriendlyName = value;
+                return _origSetHeader.apply(this, arguments);
+            };
+            const _origSend = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.send = function (...args) {
+                if (config.suppressErrorReports && this._igUrl?.includes(ERROR_PATH)) return;
+                if (config.suppressClientEvents && this._igUrl?.includes(CLIENT_EVENTS)) return;
+                if (
+                    config.blockDMReadReceipts &&
+                    this._igUrl?.includes('/api/graphql') &&
+                    READ_MUTATIONS.has(this._igFriendlyName)
+                ) {
+                    console.log(`${LOG_PREFIX} Blocked DM read receipt (XHR):`, this._igFriendlyName);
+                    return;
+                }
+                return _origSend.apply(this, args);
+            };
+
+            // Stub ReportingObserver so Instagram's JS-side report collection is a no-op.
+            // NOTE: the browser's native Report-To mechanism sends outside JS — block that
+            // at the network level: ||www.instagram.com/error/ig_web_error_reports/*
+            if (config.suppressErrorReports) {
+                try {
+                    window.ReportingObserver = class {
+                        observe() {}
+                        disconnect() {}
+                        takeRecords() {
+                            return [];
+                        }
+                    };
+                } catch (_) {}
+            }
+        })();
+
+        // === DATA FILTERING ===
+
+        // A post that is in the feed only because someone you follow reposted it. Live data: the
+        // repost shows up as a REPOSTED_BY entry in media.floating_context_items (the reposter is
+        // in media_note), and media.user.friendship_status.following is false for the author.
+        // In the "For you" feed these posts arrive as suggestions (node.explore_story.media), in
+        // the Following feed as node.media: both are checked (see hasRepostOfUnfollowed).
+        // A collab where you follow a co-author is not a repost and is left to filterCollabPosts.
+        function isRepostOfUnfollowed(media) {
+            if (!media || media.user?.friendship_status?.following !== false) return false;
+            const items = media.floating_context_items;
+            if (!Array.isArray(items) || !items.some((i) => i?.floating_context_item_type === 'REPOSTED_BY')) {
+                return false;
+            }
+            const coauthors = media.coauthor_producers;
+            return !(Array.isArray(coauthors) && coauthors.some((u) => u?.friendship_status?.following === true));
+        }
+
+        function hasRepostOfUnfollowed(holder) {
+            return (
+                !!holder && (isRepostOfUnfollowed(holder.media) || isRepostOfUnfollowed(holder.explore_story?.media))
+            );
+        }
+
+        function filterEdges(edges, contextName) {
+            if (!Array.isArray(edges)) return edges;
+            const before = edges.length;
+
+            const filtered = edges.filter((edge) => {
+                if (!edge?.node) return true;
+                const node = edge.node;
+
+                if (config.removeSponsored) {
+                    if (node.ad) {
+                        cleanedCount.ads++;
+                        return false;
+                    }
+                    if (node.media?.ad_id || node.media?.is_sponsored === true || node.media?.product_type === 'ad') {
+                        cleanedCount.ads++;
+                        return false;
+                    }
+                }
+
+                if (config.removeSuggested) {
+                    if (node.suggested_users) {
+                        cleanedCount.suggested++;
+                        return false;
+                    }
+                    if (node.explore_story) {
+                        cleanedCount.suggested++;
+                        return false;
+                    }
+                }
+
+                if (config.hideFriendReposts && hasRepostOfUnfollowed(node)) {
+                    cleanedCount.suggested++;
+                    console.log(`${LOG_PREFIX} Removing repost of an account you don't follow`);
+                    return false;
+                }
+
+                if (config.filterCollabPosts) {
+                    const producers = node.coauthor_producers ?? node.media?.coauthor_producers;
+                    if (Array.isArray(producers) && producers.length > 0) {
+                        console.log(`${LOG_PREFIX} Removing COLLAB post`);
+                        return false;
+                    }
+                }
+
+                // ai_label_info.gen_ai_detection_method is non-null for AI posts.
+                // Confirmed values from live HAR: "CLASSIFIER_SCORE_HIGH", "AI_CREATED".
+                if (config.filterAiContent) {
+                    const aiInfo = node.ai_label_info ?? node.media?.ai_label_info;
+                    if (aiInfo?.gen_ai_detection_method) {
+                        console.log(`${LOG_PREFIX} Removing AI post:`, aiInfo.gen_ai_detection_method);
+                        return false;
+                    }
+                }
+
+                // NOTE: 'Add Yours' sticker detection in main-feed posts is uncertain.
+                // The sticker structure may differ from Stories stickers. Enable this
+                // toggle and check the console — if nothing logs, the field name is wrong.
+                if (config.filterAddYours) {
+                    const media = node.media || node;
+                    const stickers = media.story_bloks_stickers || media.stickers;
+                    if (
+                        Array.isArray(stickers) &&
+                        stickers.some((s) => s.type === 'add_yours' || s.bloks_sticker?.sticker_type === 'add_yours')
+                    ) {
+                        console.log(`${LOG_PREFIX} Removing Add Yours post`);
+                        return false;
+                    }
+                }
+
+                if (config.hideLikeCounts) {
+                    const media = node.media || node;
+                    media.like_count = null;
+                    media.video_view_count = null;
+                    media.play_count = null;
+                    media.view_count = null;
+                    media.fb_like_count = null;
+                    media.like_and_view_counts_disabled = true;
+                }
+
+                return true;
+            });
+
+            if (filtered.length < before) {
+                console.log(`${LOG_PREFIX} ${contextName}: ${before} → ${filtered.length}`);
+            }
+            return filtered;
+        }
+
+        function filterFeedItems(feedItems, contextName) {
+            if (!Array.isArray(feedItems)) return feedItems;
+            const before = feedItems.length;
+            const filtered = feedItems.filter((item) => {
+                if (!item) return true;
+                if (config.removeSponsored && item.ad) {
+                    cleanedCount.ads++;
+                    return false;
+                }
+                if (config.removeSuggested) {
+                    if (item.suggested_users) {
+                        cleanedCount.suggested++;
+                        return false;
+                    }
+                    if (item.explore_story) {
+                        cleanedCount.suggested++;
+                        return false;
+                    }
+                }
+                if (
+                    config.hideFriendReposts &&
+                    (hasRepostOfUnfollowed(item) || isRepostOfUnfollowed(item.media_or_ad))
+                ) {
+                    cleanedCount.suggested++;
+                    return false;
+                }
+                return true;
+            });
+            if (filtered.length < before) console.log(`${LOG_PREFIX} ${contextName}: ${before} → ${filtered.length}`);
+            return filtered;
+        }
+
+        function deepCleanFeedData(obj, depth = 0, path = 'root') {
+            if (!obj || typeof obj !== 'object' || depth > 10) return;
+
+            if (obj.xdt_api__v1__feed__timeline__connection?.edges) {
+                obj.xdt_api__v1__feed__timeline__connection.edges = filterEdges(
+                    obj.xdt_api__v1__feed__timeline__connection.edges,
+                    `Deep(${path})`
+                );
+            }
+            if (config.removeSponsored && obj.xdt_injected_story_units?.ad_media_items?.length > 0) {
+                cleanedCount.ads += obj.xdt_injected_story_units.ad_media_items.length;
+                obj.xdt_injected_story_units.ad_media_items = [];
+            }
+
+            if (obj.data) deepCleanFeedData(obj.data, depth + 1, path + '.data');
+            if (obj.result) deepCleanFeedData(obj.result, depth + 1, path + '.result');
+
+            if (Array.isArray(obj.require)) {
+                for (let i = 0; i < obj.require.length; i++) {
+                    const req = obj.require[i];
+                    if (Array.isArray(req)) {
+                        for (let j = 0; j < req.length; j++)
+                            deepCleanFeedData(req[j], depth + 1, path + `.require[${i}][${j}]`);
+                    }
+                }
+            }
+            if (obj.__bbox) deepCleanFeedData(obj.__bbox, depth + 1, path + '.__bbox');
+        }
+
+        function cleanFeedData(obj) {
+            if (!obj || typeof obj !== 'object') return obj;
+
+            deepCleanFeedData(obj);
+
+            if (obj.data?.xdt_api__v1__feed__timeline__connection?.edges) {
+                obj.data.xdt_api__v1__feed__timeline__connection.edges = filterEdges(
+                    obj.data.xdt_api__v1__feed__timeline__connection.edges,
+                    'Main Feed'
+                );
+            }
+            if (obj.xdt_api__v1__feed__timeline__connection?.edges) {
+                obj.xdt_api__v1__feed__timeline__connection.edges = filterEdges(
+                    obj.xdt_api__v1__feed__timeline__connection.edges,
+                    'Feed (Pagination)'
                 );
             }
 
-            return _origFetch.apply(this, arguments);
-        };
-
-        // XHR belt-and-suspenders (Instagram may fall back to XHR on some paths)
-        const _origOpen = XMLHttpRequest.prototype.open;
-        XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-            this._igUrl = String(url);
-            return _origOpen.apply(this, [method, url, ...rest]);
-        };
-        const _origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
-        XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
-            if (name === 'X-FB-Friendly-Name') this._igFriendlyName = value;
-            return _origSetHeader.apply(this, arguments);
-        };
-        const _origSend = XMLHttpRequest.prototype.send;
-        XMLHttpRequest.prototype.send = function (...args) {
-            if (config.suppressErrorReports && this._igUrl?.includes(ERROR_PATH)) return;
-            if (config.suppressClientEvents && this._igUrl?.includes(CLIENT_EVENTS)) return;
-            if (
-                config.blockDMReadReceipts &&
-                this._igUrl?.includes('/api/graphql') &&
-                READ_MUTATIONS.has(this._igFriendlyName)
-            ) {
-                console.log(`${LOG_PREFIX} Blocked DM read receipt (XHR):`, this._igFriendlyName);
-                return;
-            }
-            return _origSend.apply(this, args);
-        };
-
-        // Stub ReportingObserver so Instagram's JS-side report collection is a no-op.
-        // NOTE: the browser's native Report-To mechanism sends outside JS — block that
-        // at the network level: ||www.instagram.com/error/ig_web_error_reports/*
-        if (config.suppressErrorReports) {
-            try {
-                window.ReportingObserver = class {
-                    observe() {}
-                    disconnect() {}
-                    takeRecords() {
-                        return [];
+            if (obj.data?.xdt_api__v1__feed__timeline__connection?.edges) {
+                for (const edge of obj.data.xdt_api__v1__feed__timeline__connection.edges) {
+                    const groups = edge?.node?.end_of_feed_demarcator?.group_set?.groups;
+                    if (Array.isArray(groups)) {
+                        for (const group of groups) {
+                            if (group.feed_items) group.feed_items = filterFeedItems(group.feed_items, 'End of Feed');
+                        }
                     }
-                };
-            } catch (_) {}
+                }
+            }
+
+            if (config.removeSponsored && obj.data?.xdt_injected_story_units?.ad_media_items) {
+                const count = obj.data.xdt_injected_story_units.ad_media_items.length;
+                if (count > 0) {
+                    obj.data.xdt_injected_story_units.ad_media_items = [];
+                    cleanedCount.ads += count;
+                }
+            }
+
+            if (obj.result?.data?.xdt_api__v1__feed__timeline__connection?.edges) {
+                obj.result.data.xdt_api__v1__feed__timeline__connection.edges = filterEdges(
+                    obj.result.data.xdt_api__v1__feed__timeline__connection.edges,
+                    'Preloaded Feed'
+                );
+            }
+
+            return obj;
+        }
+
+        JSON.parse = function (text, reviver) {
+            const data = originalParse.call(JSON, text, reviver);
+            try {
+                if (data && typeof data === 'object') cleanFeedData(data);
+            } catch (e) {
+                console.error(`${LOG_PREFIX} JSON.parse hook error:`, e);
+            }
+            return data;
+        };
+
+        Response.prototype.json = async function () {
+            const data = await originalResponseJson.call(this);
+            try {
+                if (data && typeof data === 'object') cleanFeedData(data);
+            } catch (e) {
+                console.error(`${LOG_PREFIX} Response.json hook error:`, e);
+            }
+            return data;
+        };
+
+        setInterval(() => {
+            if (cleanedCount.ads > 0 || cleanedCount.suggested > 0) {
+                console.log(
+                    `${LOG_PREFIX} Stats — ${cleanedCount.ads} ads, ${cleanedCount.suggested} suggested removed`
+                );
+            }
+        }, 30000);
+
+        // === HISTORY HOOKS ===
+        // The content world cannot see the page's history calls: they are announced with an event
+        // on window, which every world receives (see SPA NAVIGATION HOOK).
+        const _origPushState = history.pushState;
+        history.pushState = function (...args) {
+            _origPushState.apply(this, args);
+            window.dispatchEvent(new Event(navEvent));
+        };
+
+        const _origReplaceState = history.replaceState;
+        history.replaceState = function (...args) {
+            _origReplaceState.apply(this, args);
+            window.dispatchEvent(new Event(navEvent));
+        };
+    }
+
+    dataLayer(config, LOG_PREFIX, NAV_EVENT, false);
+
+    // In an isolated world the call above patched only this world's objects: the same layer is
+    // added to the page. A dynamically added script runs asynchronously, so Instagram may parse
+    // its first data before it: the DOM blur fallback covers that first paint. In the page world
+    // the copy finds the marker and does nothing.
+    (function injectDataLayerIntoPage() {
+        try {
+            const source = `(${dataLayer})(${JSON.stringify(config)}, ${JSON.stringify(LOG_PREFIX)}, ${JSON.stringify(NAV_EVENT)}, true);`;
+            const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+            const script = document.createElement('script');
+            script.src = url;
+            const cleanup = () => {
+                URL.revokeObjectURL(url);
+                script.remove();
+            };
+            script.onload = cleanup;
+            script.onerror = () => {
+                cleanup();
+                console.warn(`${LOG_PREFIX} The page refused the data filters: ads and suggestions are only blurred.`);
+            };
+            (document.head || document.documentElement).appendChild(script);
+        } catch (e) {
+            console.warn(`${LOG_PREFIX} Could not add the data filters to the page:`, e);
         }
     })();
 
@@ -271,7 +584,8 @@
         if (isMobile) {
             btn.style.cssText = [
                 'position: fixed',
-                'bottom: 24px',
+                // Above Instagram's mobile tab bar (50 px high, at the bottom of the viewport).
+                'bottom: calc(66px + env(safe-area-inset-bottom, 0px))',
                 'right: 16px',
                 'z-index: 9999',
                 'background: #333',
@@ -818,6 +1132,16 @@
                 [role="toolbar"][aria-label*="reel" i][aria-label*="navigation" i],
                 [role="toolbar"][aria-label*="reel" i][aria-label*="commandes" i] { display: none !important; }
             `;
+            // Mobile: the reel's action column (like... more) fills the bottom right, under the
+            // settings button; the top right of the player is free.
+            if (isMobile) {
+                css += `
+                    html:has([data-ig-clean-reel-lock]) #ig-clean-btn {
+                        top: calc(env(safe-area-inset-top, 0px) + 12px) !important;
+                        bottom: auto !important;
+                    }
+                `;
+            }
         }
 
         if (config.disableExplore) {
@@ -845,18 +1169,42 @@
     // === EXPLORE GRID ===
     const EXPLORE_GRID_VIDEOS = 'main[role="main"] > div > div:not(:has(input)) video';
 
+    // Instagram changes the URL before it swaps the page: leaving Explore, its grid would show
+    // until the next page is rendered (half a second, more on a slow network). The grid stays
+    // hidden until Explore's <main> is gone, 5 s at most in case Instagram keeps the element.
+    let leavingExplore = null; // { main, since } while waiting for Explore's page to go
+    const isExplorePath = () => /^\/explore\/?$/.test(window.location.pathname);
     function updateExploreRoute() {
-        const onExplore = /^\/explore\/?$/.test(window.location.pathname);
-        if (config.disableExplore && onExplore) {
-            document.documentElement.setAttribute('data-ig-clean-explore', '');
-        } else {
-            document.documentElement.removeAttribute('data-ig-clean-explore');
+        const root = document.documentElement;
+        if (config.disableExplore && isExplorePath()) {
+            root.setAttribute('data-ig-clean-explore', '');
+            leavingExplore = null;
+            return;
         }
+        if (!root.hasAttribute('data-ig-clean-explore') || leavingExplore) return;
+        const main = document.querySelector('main[role="main"]');
+        if (!main) {
+            root.removeAttribute('data-ig-clean-explore');
+            return;
+        }
+        const leaving = { main, since: performance.now() };
+        leavingExplore = leaving;
+        const wait = () => {
+            if (leavingExplore !== leaving) return; // back on Explore, or a newer departure
+            if (leaving.main.isConnected && performance.now() - leaving.since < 5000) {
+                setTimeout(wait, 100);
+                return;
+            }
+            leavingExplore = null;
+            root.removeAttribute('data-ig-clean-explore');
+        };
+        wait();
     }
     updateExploreRoute();
 
     function pauseExploreGridVideos() {
-        if (!document.documentElement.hasAttribute('data-ig-clean-explore')) return;
+        // Only on Explore itself: while leaving it, the next page's videos may already be there.
+        if (!document.documentElement.hasAttribute('data-ig-clean-explore') || !isExplorePath()) return;
         for (const v of document.querySelectorAll(EXPLORE_GRID_VIDEOS)) {
             v.muted = true;
             if (!v.paused) v.pause();
@@ -870,7 +1218,9 @@
     // swallowed, the arrows are hidden (English and French labels), and any scroll that still
     // happens after the user's first input (Instagram's own scrollTo, focus, auto-advance) is
     // undone. The player is unmounted when closed, so locks are never re-anchored on
-    // navigation.
+    // navigation. On mobile web the player is not a scroll-snap list but a pager with its own
+    // drag handler (touch-action: none, items moved with transforms): there, vertical drags
+    // are swallowed instead (see the drag handler below).
     const REEL_PLAYER_PATH = /^\/reels\/(?!audio(\/|$))[^/]+\/?$/;
     const LOCK_ATTR = 'data-ig-clean-reel-lock';
     const SNAP_Y = /^(y|block|both)\b/;
@@ -883,7 +1233,9 @@
             if (el === document.body || el === document.documentElement) return null;
             if (el.hasAttribute(LOCK_ATTR)) return null;
             const cs = getComputedStyle(el);
-            if (/(auto|scroll)/.test(cs.overflowY) && SNAP_Y.test(cs.scrollSnapType)) return el;
+            if (/(auto|scroll)/.test(cs.overflowY) && (SNAP_Y.test(cs.scrollSnapType) || cs.touchAction === 'none')) {
+                return el;
+            }
         }
         return null;
     }
@@ -1022,6 +1374,65 @@
         );
     }
 
+    // Drags on a locked player. Mobile web pages reels from pointer, touch and mouse drags
+    // that it handles itself, so overflow: hidden does not stop them. While a press that started
+    // on the player lasts, every move is swallowed before it reaches Instagram, so it sees the
+    // press and the release with nothing in between: no swipe. The release must go through:
+    // without it Instagram takes the finger as still down and holds the reel paused. The click
+    // that ends a swipe (more than 10 px vertically) is swallowed, or the swipe would act as a
+    // tap. Sliders (the progress bar) and lists that scroll on their own (comments) keep their
+    // drags.
+    if (config.lockReels) {
+        let press = null; // { x, y, swipe, released, releasedAt } for the press in progress
+        const point = (e) => e.touches?.[0] || e.changedTouches?.[0] || e;
+        const ownsDrag = (t, lock) => {
+            if (t.closest?.('[role="slider"]')) return true;
+            for (let el = t; el && el !== lock; el = el.parentElement) {
+                if (el.scrollHeight > el.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        const onPress = (e) => {
+            const lock = visibleReelLock();
+            const t = e.target;
+            if (press && !press.released && e.type !== 'pointerdown') return; // same press, other event family
+            press = lock && t instanceof Element && lock.contains(t) && !ownsDrag(t, lock) ? point(e) : null;
+            if (press) press = { x: press.clientX, y: press.clientY, swipe: false, released: false };
+        };
+        const swallow = (e) => {
+            e.stopImmediatePropagation();
+            if (e.cancelable) e.preventDefault();
+        };
+        const onMove = (e) => {
+            if (!press || press.released) return;
+            const p = point(e);
+            const dx = p.clientX - press.x;
+            const dy = p.clientY - press.y;
+            if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) press.swipe = true;
+            swallow(e);
+        };
+        const onRelease = (e) => {
+            if (!press) return;
+            if (e.type === 'click') {
+                // Only the click that ends the swipe; a later click (keyboard, next tap) goes through.
+                if (press.swipe && performance.now() - press.releasedAt < 500) swallow(e);
+                press = null;
+                return;
+            }
+            if (!press.released) press.releasedAt = performance.now();
+            press.released = true;
+        };
+        for (const t of ['pointerdown', 'touchstart', 'mousedown']) window.addEventListener(t, onPress, true);
+        for (const t of ['pointermove', 'touchmove', 'mousemove']) {
+            window.addEventListener(t, onMove, { capture: true, passive: false });
+        }
+        for (const t of ['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'mouseup', 'click']) {
+            window.addEventListener(t, onRelease, true);
+        }
+    }
+
     // === DOM FEATURE FUNCTIONS ===
 
     // Tab title badge — strip "(3) Instagram" → "Instagram"
@@ -1140,6 +1551,8 @@
             'Get the app',
             'Install app',
             'Open in Instagram',
+            // Mobile web: a fixed bar above the tab bar.
+            'Use the app',
             'App öffnen',
             "Ouvrir dans l'app",
         ]);
@@ -1149,13 +1562,8 @@
                 // Walk up to find the top-level banner container (typically 2-4 levels up)
                 for (let i = 0; i < 4; i++) {
                     if (!banner || banner === document.body) break;
-                    const style = banner.getAttribute('style') || '';
-                    if (
-                        style.includes('position: fixed') ||
-                        style.includes('position:fixed') ||
-                        banner.tagName === 'HEADER'
-                    )
-                        break;
+                    // Computed: the mobile "Use the app" bar is fixed by a class, not by its style attribute.
+                    if (getComputedStyle(banner).position === 'fixed' || banner.tagName === 'HEADER') break;
                     banner = banner.parentElement;
                 }
                 if (banner && banner !== document.body && !banner.dataset.igCleanHidden) {
@@ -1355,247 +1763,6 @@
         };
         console.log(`${LOG_PREFIX} Session limit of ${limit} posts reached.`);
     }
-
-    // === DATA FILTERING ===
-
-    // A post that is in the feed only because someone you follow reposted it. Live data: the
-    // repost shows up as a REPOSTED_BY entry in media.floating_context_items (the reposter is
-    // in media_note), and media.user.friendship_status.following is false for the author.
-    // In the "For you" feed these posts arrive as suggestions (node.explore_story.media), in
-    // the Following feed as node.media: both are checked (see hasRepostOfUnfollowed).
-    // A collab where you follow a co-author is not a repost and is left to filterCollabPosts.
-    function isRepostOfUnfollowed(media) {
-        if (!media || media.user?.friendship_status?.following !== false) return false;
-        const items = media.floating_context_items;
-        if (!Array.isArray(items) || !items.some((i) => i?.floating_context_item_type === 'REPOSTED_BY')) {
-            return false;
-        }
-        const coauthors = media.coauthor_producers;
-        return !(Array.isArray(coauthors) && coauthors.some((u) => u?.friendship_status?.following === true));
-    }
-
-    function hasRepostOfUnfollowed(holder) {
-        return !!holder && (isRepostOfUnfollowed(holder.media) || isRepostOfUnfollowed(holder.explore_story?.media));
-    }
-
-    function filterEdges(edges, contextName) {
-        if (!Array.isArray(edges)) return edges;
-        const before = edges.length;
-
-        const filtered = edges.filter((edge) => {
-            if (!edge?.node) return true;
-            const node = edge.node;
-
-            if (config.removeSponsored) {
-                if (node.ad) {
-                    cleanedCount.ads++;
-                    return false;
-                }
-                if (node.media?.ad_id || node.media?.is_sponsored === true || node.media?.product_type === 'ad') {
-                    cleanedCount.ads++;
-                    return false;
-                }
-            }
-
-            if (config.removeSuggested) {
-                if (node.suggested_users) {
-                    cleanedCount.suggested++;
-                    return false;
-                }
-                if (node.explore_story) {
-                    cleanedCount.suggested++;
-                    return false;
-                }
-            }
-
-            if (config.hideFriendReposts && hasRepostOfUnfollowed(node)) {
-                cleanedCount.suggested++;
-                console.log(`${LOG_PREFIX} Removing repost of an account you don't follow`);
-                return false;
-            }
-
-            if (config.filterCollabPosts) {
-                const producers = node.coauthor_producers ?? node.media?.coauthor_producers;
-                if (Array.isArray(producers) && producers.length > 0) {
-                    console.log(`${LOG_PREFIX} Removing COLLAB post`);
-                    return false;
-                }
-            }
-
-            // ai_label_info.gen_ai_detection_method is non-null for AI posts.
-            // Confirmed values from live HAR: "CLASSIFIER_SCORE_HIGH", "AI_CREATED".
-            if (config.filterAiContent) {
-                const aiInfo = node.ai_label_info ?? node.media?.ai_label_info;
-                if (aiInfo?.gen_ai_detection_method) {
-                    console.log(`${LOG_PREFIX} Removing AI post:`, aiInfo.gen_ai_detection_method);
-                    return false;
-                }
-            }
-
-            // NOTE: 'Add Yours' sticker detection in main-feed posts is uncertain.
-            // The sticker structure may differ from Stories stickers. Enable this
-            // toggle and check the console — if nothing logs, the field name is wrong.
-            if (config.filterAddYours) {
-                const media = node.media || node;
-                const stickers = media.story_bloks_stickers || media.stickers;
-                if (
-                    Array.isArray(stickers) &&
-                    stickers.some((s) => s.type === 'add_yours' || s.bloks_sticker?.sticker_type === 'add_yours')
-                ) {
-                    console.log(`${LOG_PREFIX} Removing Add Yours post`);
-                    return false;
-                }
-            }
-
-            if (config.hideLikeCounts) {
-                const media = node.media || node;
-                media.like_count = null;
-                media.video_view_count = null;
-                media.play_count = null;
-                media.view_count = null;
-                media.fb_like_count = null;
-                media.like_and_view_counts_disabled = true;
-            }
-
-            return true;
-        });
-
-        if (filtered.length < before) {
-            console.log(`${LOG_PREFIX} ${contextName}: ${before} → ${filtered.length}`);
-        }
-        return filtered;
-    }
-
-    function filterFeedItems(feedItems, contextName) {
-        if (!Array.isArray(feedItems)) return feedItems;
-        const before = feedItems.length;
-        const filtered = feedItems.filter((item) => {
-            if (!item) return true;
-            if (config.removeSponsored && item.ad) {
-                cleanedCount.ads++;
-                return false;
-            }
-            if (config.removeSuggested) {
-                if (item.suggested_users) {
-                    cleanedCount.suggested++;
-                    return false;
-                }
-                if (item.explore_story) {
-                    cleanedCount.suggested++;
-                    return false;
-                }
-            }
-            if (config.hideFriendReposts && (hasRepostOfUnfollowed(item) || isRepostOfUnfollowed(item.media_or_ad))) {
-                cleanedCount.suggested++;
-                return false;
-            }
-            return true;
-        });
-        if (filtered.length < before) console.log(`${LOG_PREFIX} ${contextName}: ${before} → ${filtered.length}`);
-        return filtered;
-    }
-
-    function deepCleanFeedData(obj, depth = 0, path = 'root') {
-        if (!obj || typeof obj !== 'object' || depth > 10) return;
-
-        if (obj.xdt_api__v1__feed__timeline__connection?.edges) {
-            obj.xdt_api__v1__feed__timeline__connection.edges = filterEdges(
-                obj.xdt_api__v1__feed__timeline__connection.edges,
-                `Deep(${path})`
-            );
-        }
-        if (config.removeSponsored && obj.xdt_injected_story_units?.ad_media_items?.length > 0) {
-            cleanedCount.ads += obj.xdt_injected_story_units.ad_media_items.length;
-            obj.xdt_injected_story_units.ad_media_items = [];
-        }
-
-        if (obj.data) deepCleanFeedData(obj.data, depth + 1, path + '.data');
-        if (obj.result) deepCleanFeedData(obj.result, depth + 1, path + '.result');
-
-        if (Array.isArray(obj.require)) {
-            for (let i = 0; i < obj.require.length; i++) {
-                const req = obj.require[i];
-                if (Array.isArray(req)) {
-                    for (let j = 0; j < req.length; j++)
-                        deepCleanFeedData(req[j], depth + 1, path + `.require[${i}][${j}]`);
-                }
-            }
-        }
-        if (obj.__bbox) deepCleanFeedData(obj.__bbox, depth + 1, path + '.__bbox');
-    }
-
-    function cleanFeedData(obj) {
-        if (!obj || typeof obj !== 'object') return obj;
-
-        deepCleanFeedData(obj);
-
-        if (obj.data?.xdt_api__v1__feed__timeline__connection?.edges) {
-            obj.data.xdt_api__v1__feed__timeline__connection.edges = filterEdges(
-                obj.data.xdt_api__v1__feed__timeline__connection.edges,
-                'Main Feed'
-            );
-        }
-        if (obj.xdt_api__v1__feed__timeline__connection?.edges) {
-            obj.xdt_api__v1__feed__timeline__connection.edges = filterEdges(
-                obj.xdt_api__v1__feed__timeline__connection.edges,
-                'Feed (Pagination)'
-            );
-        }
-
-        if (obj.data?.xdt_api__v1__feed__timeline__connection?.edges) {
-            for (const edge of obj.data.xdt_api__v1__feed__timeline__connection.edges) {
-                const groups = edge?.node?.end_of_feed_demarcator?.group_set?.groups;
-                if (Array.isArray(groups)) {
-                    for (const group of groups) {
-                        if (group.feed_items) group.feed_items = filterFeedItems(group.feed_items, 'End of Feed');
-                    }
-                }
-            }
-        }
-
-        if (config.removeSponsored && obj.data?.xdt_injected_story_units?.ad_media_items) {
-            const count = obj.data.xdt_injected_story_units.ad_media_items.length;
-            if (count > 0) {
-                obj.data.xdt_injected_story_units.ad_media_items = [];
-                cleanedCount.ads += count;
-            }
-        }
-
-        if (obj.result?.data?.xdt_api__v1__feed__timeline__connection?.edges) {
-            obj.result.data.xdt_api__v1__feed__timeline__connection.edges = filterEdges(
-                obj.result.data.xdt_api__v1__feed__timeline__connection.edges,
-                'Preloaded Feed'
-            );
-        }
-
-        return obj;
-    }
-
-    JSON.parse = function (text, reviver) {
-        const data = originalParse.call(JSON, text, reviver);
-        try {
-            if (data && typeof data === 'object') cleanFeedData(data);
-        } catch (e) {
-            console.error(`${LOG_PREFIX} JSON.parse hook error:`, e);
-        }
-        return data;
-    };
-
-    Response.prototype.json = async function () {
-        const data = await originalResponseJson.call(this);
-        try {
-            if (data && typeof data === 'object') cleanFeedData(data);
-        } catch (e) {
-            console.error(`${LOG_PREFIX} Response.json hook error:`, e);
-        }
-        return data;
-    };
-
-    setInterval(() => {
-        if (cleanedCount.ads > 0 || cleanedCount.suggested > 0) {
-            console.log(`${LOG_PREFIX} Stats — ${cleanedCount.ads} ads, ${cleanedCount.suggested} suggested removed`);
-        }
-    }, 30000);
 
     // === VISUAL BLUR FALLBACK ===
 
@@ -1869,6 +2036,8 @@
     };
 
     window.addEventListener('popstate', onSpaNavigate);
+    // pushState/replaceState, announced by the data layer from whichever world it runs in.
+    window.addEventListener(NAV_EVENT, onSpaNavigate);
 
     // Safety net for navigations the history hooks miss (Navigation API, another world):
     // a cheap path check, plus the reel player scan (the player may mount outside <main>,
@@ -1903,18 +2072,6 @@
             true
         );
     }
-
-    const _origPushState = history.pushState;
-    history.pushState = function (...args) {
-        _origPushState.apply(this, args);
-        onSpaNavigate();
-    };
-
-    const _origReplaceState = history.replaceState;
-    history.replaceState = function (...args) {
-        _origReplaceState.apply(this, args);
-        onSpaNavigate();
-    };
 
     // Watch document.body directly for cookie/modal dialogs — they are appended
     // outside <main> so the feed observer misses them.

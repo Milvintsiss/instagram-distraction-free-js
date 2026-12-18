@@ -4,8 +4,8 @@ This file provides guidance to AI coding agents working with code in this reposi
 
 ## What this is
 
-A fork of LukasWestholt/instagram-distraction-free-js (v2.2): one standalone Tampermonkey userscript, no build step, no
-bundler.
+A fork of LukasWestholt/instagram-distraction-free-js (v2.2): one standalone userscript (Tampermonkey on desktop,
+Userscripts in Safari on iOS), no build step, no bundler.
 
 - `instagram_distraction_free.user.js` — strips ads/suggested content from Instagram, removes dark patterns (read
   receipts, notification nags, autoplay sound, etc.), and provides a settings UI. This fork keeps search (Explore is
@@ -26,7 +26,8 @@ npm run format         # prettier --write .
 npm run format:check   # prettier --check .
 ```
 
-No test suite exists. Verification is manual: load the script in Tampermonkey and check behavior against instagram.com.
+No test suite exists. Verification is manual: load the script in Tampermonkey and check behavior against instagram.com;
+for iOS, in Safari with Userscripts on a real iPhone (Safari Web Inspector shows the console).
 
 - Formatting: 120-char line width (also enforced on Markdown, per `eslint.config.mjs` and `.prettierrc`), single quotes,
   4-space indent, trailing commas es5.
@@ -43,8 +44,20 @@ The script runs at `document-start` and layers several independent mechanisms, i
    users). A changed default for an _existing_ key needs a migration: the stored config carries `_v` (`CONFIG_VERSION`);
    version 2 turns an upstream `sessionPostLimit` of 0 into the new default, version 3 turns `suppressSelfXSSWarning`
    off (upstream saved it on with every config). All feature branches downstream gate on `config.<key>`.
-2. **Early intercepts** — patches `Notification.requestPermission` and `console.log` before Instagram's own bundle runs,
-   since both must be overridden before the app initializes.
+2. **Page-world data layer** (`dataLayer()`) — items 3, 4 and the history hooks of item 10 live in one self-contained
+   function (no outer variables: it is also sent to the page as source text). It must patch the _page's_ objects. The
+   header declares `@inject-into content`, so Userscripts runs the script in an isolated world (its default `auto` mode
+   tries an inline page script, which Instagram's CSP blocks, then falls back on a `securitypolicyviolation` listener
+   that another extension's violation can use up first: the script then never ran). The script calls `dataLayer()` in
+   its own world, then adds the same function to the page as a `blob:` script (Instagram's CSP allows `blob:`). A
+   `Symbol.for('ig-clean-data-layer')` marker on `window` makes it run once per world: under Tampermonkey
+   (`@grant none`, page world) the synchronous call installs the hooks before Instagram's bundle and the blob copy does
+   nothing; in an isolated world the blob copy installs them in the page and logs "Data filters added to the page". The
+   blob script runs asynchronously, so the DOM blur fallback covers anything Instagram parses before it. Config reaches
+   the page copy as JSON in the source text; navigation reaches the content world as an `ig-clean-navigate` event on
+   `window` (events cross worlds, functions do not).
+    - **Early intercepts** — patches `Notification.requestPermission` and `console.log` before Instagram's own bundle
+      runs, since both must be overridden before the app initializes.
 3. **Fetch/XHR interceptor** — a _single_ wrapper around `window.fetch`/`XMLHttpRequest` handles all request-level
    blocking (error reports, client-event telemetry, DM read-receipt mutations) rather than chaining multiple independent
    hooks. DM read receipts are matched by the `X-FB-Friendly-Name` request header, not `doc_id`, because `doc_id`
@@ -88,12 +101,12 @@ The script runs at `document-start` and layers several independent mechanisms, i
    page, then keep re-applying them as Instagram's SPA renders more. The feed observer collects added nodes across
    callbacks and processes them in one 500 ms batch; page-wide checks (`runPageFeatures`: Explore grid videos, reel
    player lock) run once per batch, never once per node.
-10. **SPA navigation hook** — `pushState`/`replaceState`/`popstate` are hooked (plus a 500 ms URL check and a check that
-    the observed `<main>` is still the page's, as safety nets; calls that leave the URL unchanged are ignored) to update
-    the Explore route attribute, redirect blocked paths (`/reels/`, `/reels/audio/…`, `/explore/people/…`) and re-scan
-    the DOM. The Following-feed redirect only runs on a full load: in-app, the Home links (`a[href="/"]`) are
-    intercepted on click instead, because Instagram also sets `/` when a reel overlay closes while the Following feed
-    stays on screen.
+10. **SPA navigation hook** — `pushState`/`replaceState` are hooked in the data layer (which announces them with the
+    `ig-clean-navigate` event), `popstate` is listened to (plus a 500 ms URL check and a check that the observed
+    `<main>` is still the page's, as safety nets; calls that leave the URL unchanged are ignored) to update the Explore
+    route attribute, redirect blocked paths (`/reels/`, `/reels/audio/…`, `/explore/people/…`) and re-scan the DOM. The
+    Following-feed redirect only runs on a full load: in-app, the Home links (`a[href="/"]`) are intercepted on click
+    instead, because Instagram also sets `/` when a reel overlay closes while the Following feed stays on screen.
 11. **Explore** — `/explore/` holds the search box, the tabs and the recommendation grid. A `data-ig-clean-explore`
     attribute on `<html>` (set only on `/explore/` itself) scopes CSS that hides every `main > div > div` slot holding
     the tabs or post/reel links but no `<input>` (selectors adapted from shbernal/instagram-feed-blocker, MIT).
@@ -105,7 +118,19 @@ The script runs at `document-start` and layers several independent mechanisms, i
     after that, any scroll is undone (numeric fallback when Instagram replaces the node) and the other items are made
     `inert`, so Tab or a screen reader cannot reach the next reels' controls. The page itself (`html`, `body`) is never
     locked. Instagram may replaceState the URL to the next reel when the player advances, so nothing relies on the URL;
-    the player unmounts on close, so a lock is never re-anchored.
+    the player unmounts on close, so a lock is never re-anchored. Mobile web (iOS Safari, a browser's mobile mode) has
+    another player: a fixed list with `touch-action: none` whose items Instagram moves with transforms from its own
+    pointer/touch/mouse drag handler, so `findReelScroller` also accepts that and overflow changes nothing. There, while
+    a press that started on the locked player lasts, every move is swallowed in the capture phase; the release must go
+    through (without it Instagram keeps the reel paused as if held), and only the click that ends a swipe is swallowed.
+    Taps (sound on/off) still work. Sliders and lists that scroll on their own keep their drags.
+13. **Mobile web layout** (checked on an iPhone, iOS 26, December 2026) — a 50 px tab bar at the bottom holds Home,
+    Search, Reels, Messages and Profile; the Reels item is hidden through the same `span.html-span` parent as the
+    desktop sidebar. The "Use the app" bar just above it is a fixed `div` (fixed by a class: `hideDownloadAppBanner`
+    checks the computed position). The settings button sits 66 px above the bottom, over the tab bar's top edge; on a
+    locked reel (`html:has([data-ig-clean-reel-lock])`) it moves to the top right, off the reel's action column.
+    Instagram changes the URL before it swaps the page, so leaving `/explore/` keeps `data-ig-clean-explore` until
+    Explore's `<main>` is gone (5 s at most), or the grid would show meanwhile.
 
 Session post limit (`checkSessionLimit`, `showSessionLimitWall`) is a separate concern layered on top of the above: it
 counts distinct home-feed posts (`isFeedArticle`: path `/`, not inside a dialog; by shortcode, kept in `sessionStorage`
@@ -125,6 +150,9 @@ userscript header — bump both together when releasing a change.
 - Sidebar items (`hideSidebarItems`) are hidden only through the flex item that holds the link alone (`span.html-span`'s
   parent); there is no ancestor-guessing fallback, because a guessed ancestor can be the block that also holds Messages
   and Explore. CSS hides the links themselves regardless.
+- Anything that patches Instagram's own objects (`JSON`, `Response`, `fetch`, `XMLHttpRequest`, `history`,
+  `Notification`, `console`) belongs in `dataLayer()` and may only use its parameters and globals: it is serialized with
+  `Function.prototype.toString` and run again in the page.
 - The script must remain a single-file, dependency-free IIFE — there's no bundler, so no imports/npm deps can be used at
   runtime (`devDependencies` are lint/format tooling only).
 - When adding a new content filter (sponsored/suggested/collab/AI/etc.), it typically needs three coordinated pieces: a

@@ -25,7 +25,8 @@ By default:
 - **An opened reel stays alone**: a reel opened from the feed or from a DM is shown, but you cannot scroll to the next
   ones (wheel, touch, keyboard, arrows); the close button stays available. The up/down arrows are hidden in the English
   UI (verified) and should be in the French UI; in other languages they stay visible but do not change the reel. The
-  next reels cannot be reached with the keyboard either.
+  next reels cannot be reached with the keyboard either. On a phone (or a browser's mobile mode), swiping up or down on
+  the reel does nothing; a tap still turns the sound on or off.
 - **Post limit**: after 30 distinct posts from the home feed, a screen asks you to stop. It offers "Messages" and
   "Search", which keep the count, or "Keep scrolling anyway", which resets it. The count is per tab: reloading the page
   (which the Home button does) does not reset it, and a post seen again while scrolling back is not counted twice. Posts
@@ -66,36 +67,49 @@ Other fixes:
 
 1. **Uninstall the original script first** if it is installed: both share the same settings, and the original redirects
    Explore, which removes search.
-2. Install [Tampermonkey](https://www.tampermonkey.net/) (Chrome, Firefox, Edge, Safari). On Chrome or Edge 138 and
-   later, then turn on "Allow User Scripts" in the extension's details (right-click the Tampermonkey icon, "Manage
-   extension"); on older versions, turn on developer mode on the extensions page.
-   [Violentmonkey](https://violentmonkey.github.io/) should work too, but has not been tested.
-3. Click
+2. Install a userscript manager:
+    - **Computer**: [Tampermonkey](https://www.tampermonkey.net/) (Chrome, Firefox, Edge, Safari). On Chrome or Edge 138
+      and later, then turn on "Allow User Scripts" in the extension's details (right-click the Tampermonkey icon,
+      "Manage extension"); on older versions, turn on developer mode on the extensions page.
+      [Violentmonkey](https://violentmonkey.github.io/) should work too, but has not been tested.
+    - **iPhone or iPad**: [Userscripts](https://github.com/quoid/userscripts) from the App Store. Open the app once and
+      choose a folder for the scripts, then in Settings › Apps › Safari › Extensions turn Userscripts on and allow it on
+      `instagram.com` ("Always Allow").
+3. Open
    **[Install the script](https://raw.githubusercontent.com/Milvintsiss/instagram-distraction-free-js/main/instagram_distraction_free.user.js)**:
-   the manager shows its install dialog. Updates then arrive automatically from this repository.
-
-If you keep settings from an earlier install of the original script, the post limit becomes 30 if it was 0. Other
-settings are kept.
+   Tampermonkey shows its install dialog. In Safari on iOS, tap the extensions button in the address bar, then
+   Userscripts, then Install. Updates then arrive from this repository (Userscripts: its "Show updates" button, or its
+   automatic check).
 
 ## Compatibility
 
 - **Verified**: Instagram on the web, desktop, Chromium-based browser, English UI (December 2026). The features specific
   to this fork were tested one by one on the live site; the rest comes from the original script.
-- **Manager**: tested with Tampermonkey only. Violentmonkey should work the same way; if ads or suggestions come back,
-  the script is not running in the page itself, which its data filters need.
-- **Not tested**: mobile web and iOS (Safari with Tampermonkey or Userscripts). The original script claims iOS support,
-  but the mobile layout differs, and neither the Explore hiding nor the reel lock has been checked there.
+- **Manager**: tested with Tampermonkey. Violentmonkey should work the same way; if ads or suggestions come back, the
+  data filters are not reaching the page (see the console line below).
+- **iPhone, Safari with Userscripts** (iOS 26, December 2026): the script runs on every page load, and the data filters
+  work. Verified: ads removed from the feed data, Reels tab hidden in the bottom bar, search page reduced to its search
+  box (also while leaving it), "Use the app" bar hidden, settings button above the bottom bar. An opened reel
+  (`/reels/<id>/`) stays alone: swipes do nothing, a tap still toggles the sound, and the settings button moves to the
+  top right so it does not cover the reel's buttons. Known leftovers: the "Use the app" bar can show for a moment after
+  moving to another page, and the settings button can cover a feed video's sound button while scrolling.
+- **How the script reaches the page**: its data filters must patch Instagram's own `JSON.parse` and `fetch`.
+  Tampermonkey (`@grant none`) runs the script in the page. Userscripts runs it in an isolated world
+  (`@inject-into content`, which avoids a race in its CSP fallback that kept the script from starting at all); the
+  script then adds its filters to the page as a `blob:` script, which Instagram's security policy allows. The console
+  then shows `Data filters added to the page`.
 - Instagram changes its page often: a selector can break at any time. Please report it in the
   [issues](https://github.com/Milvintsiss/instagram-distraction-free-js/issues).
 
 ## Privacy and security
 
-The script makes no network request of its own, loads no external code, and reads no cookies, passwords or tokens. It
-only runs on `www.instagram.com` (not inside posts embedded in other sites), with no special permissions
-(`@grant none`). It blocks some of Instagram's requests (error reports, usage telemetry, and read receipts if the option
-is on) and removes ads and suggestions from the feed data before they are displayed. It automatically declines optional
-cookies when Instagram shows its cookie dialog. Its settings are stored in Instagram's `localStorage`, and the list of
-posts already counted for the limit in the tab's `sessionStorage`.
+The script makes no network request of its own, loads no external code, and reads no cookies, passwords or tokens. When
+the manager runs it in an isolated world (Userscripts), it adds its own filter code to the page as a `blob:` script: the
+same code, built in the browser, nothing downloaded. It only runs on `www.instagram.com` (not inside posts embedded in
+other sites), with no special permissions (`@grant none`). It blocks some of Instagram's requests (error reports, usage
+telemetry, and read receipts if the option is on) and removes ads and suggestions from the feed data before they are
+displayed. It automatically declines optional cookies when Instagram shows its cookie dialog. Its settings are stored in
+Instagram's `localStorage`, and the list of posts already counted for the limit in the tab's `sessionStorage`.
 
 ## Development
 
